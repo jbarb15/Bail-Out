@@ -36,10 +36,12 @@ import Foundation
 }
 @MainActor final class FakeSpeaker: Speaker {
     var said = [String]()
-    nonisolated func say(_ line: String) async { await note(line) }
-    func note(_ line: String) async {
+    nonisolated func say(_ line: String) async -> Bool { await note(line) }
+    func note(_ line: String) async -> Bool {
         said.append(line)
-        if long > 0 { let mine = hushes; for _ in 0..<Int(long * 100) where hushes == mine { try? await Task.sleep(for: .milliseconds(10)) } }
+        let mine = hushes
+        if long > 0 { for _ in 0..<Int(long * 100) where hushes == mine { try? await Task.sleep(for: .milliseconds(10)) } }
+        return hushes == mine
     }
     var long = 0.0, hushes = 0
     nonisolated func mutter(_ line: String) { MainActor.assumeIsolated { said.append(line) } }
@@ -496,6 +498,36 @@ final class FakeBrain: Brain {
     await until("asked again") { s.script.news.count == 2 }
     await idle(s)
     expect(s.script.news[1].opening?.contains("a shorter one please") == true)
+    expect(s.script.news[1].opening?.contains("cut you short") == true, s.script.news[1].opening ?? "")
+    // Even when it still talks as the next request comes.
+    s = set([.steps([.done("A long story.")]), .steps([.done("ok")])])
+    s.speaker.long = 5
+    s.runner.heard("tell me a long story please")
+    await until("talking") { s.speaker.said.count == 1 }
+    s.speaker.long = 0
+    s.runner.heard("a shorter one please")
+    await idle(s)
+    same(s.speaker.said, ["A long story.", "ok"])
+    // A yes to a question that wasn't heard yet is none.
+    let send = Move.tap(x: 0.5, y: 0.5, times: 1, what: "Send", commits: true)
+    s = set([.steps([send]), .steps([.done("ok")])])
+    s.speaker.long = 5
+    s.runner.heard("write to my teacher please")
+    await until("asking") { s.speaker.said.count == 1 }
+    s.speaker.long = 0
+    s.runner.heard("yes")
+    await idle(s)
+    same(s.body.acts, [])
+    expect(s.script.news[1].words.first?.contains("before they heard") == true, "\(s.script.news[1].words)")
+    // In a room full of talk the work goes on after a while.
+    s = set([.steps([type("a"), type("b")]), .steps([.done("ok")])])
+    s.body.slow = 0.06
+    s.runner.courtesy = 0.1
+    s.runner.heard("type some letters for me")
+    await until("first") { s.body.acts.count == 1 }
+    s.runner.speaking("blah blah")
+    await idle(s)
+    same(s.body.acts, [type("a"), type("b")])
     // An answer that was thrown away isn't part of the next conversation.
     s = set([.steps([.done("One.")]), .fault(.muddled("x")), .steps([.done("Two.")])])
     s.runner.heard("tell me one thing please")

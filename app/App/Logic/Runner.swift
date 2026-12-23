@@ -20,8 +20,8 @@ struct Snag: Error { let words: String }
 struct Broken: Error { let spoken: String }
 
 protocol Speaker: AnyObject {
-    /// Over when the line has been said, after those before it.
-    func say(_ line: String) async
+    /// Over when the line has been said, after those before it. False if the owner cut it short.
+    @discardableResult func say(_ line: String) async -> Bool
     /// Doesn't wait for the end.
     func mutter(_ line: String)
     func hush()
@@ -69,8 +69,12 @@ protocol Speaker: AnyObject {
     private var saved: (brain: Brain, shown: [(Int, Int)], results: [Outcome], known: Int, at: Date)?
     /// Seconds after which a new conversation costs less than the old one.
     var stale = 1200.0
-    /// The owner is talking, so no new step begins.
+    /// The owner is talking, so no new step begins. In a room full of talk
+    /// the work goes on after a few seconds.
     private var ear: Gate?
+    var courtesy = 6.0
+    /// The last words of a request are being said, or a question is.
+    private var closing = false, posing = false
 
     /// Raised to make everything under way void.
     private var turn = 0
@@ -112,7 +116,14 @@ protocol Speaker: AnyObject {
         // "Stop" was only the first word, as in "stop listening".
         farewell?.cancel()
         guard state == .idle || started != nil else {
-            if ear == nil { ear = Gate() }
+            if ear == nil {
+                let gate = Gate()
+                ear = gate
+                Task { [courtesy] in
+                    try? await Task.sleep(for: .seconds(courtesy))
+                    gate.open()
+                }
+            }
             return
         }
         if let begun = started {
@@ -159,9 +170,13 @@ protocol Speaker: AnyObject {
             if Words.plain(begun.words) == Words.plain(words) { return begun.gate.open() }
             drop()
         }
+        // It was only still talking. The next request doesn't have to wait for that.
+        if closing { drop() }
         guard state == .idle else {
             extra.append(words)
             events?.yield(.interrupted)
+            // A question they haven't heard yet can't be meant.
+            if posing { speaker.hush() }
             return
         }
         if let move = Instant.move(words) { return instant(move, words) }
@@ -184,6 +199,8 @@ protocol Speaker: AnyObject {
         turn += 1
         started?.gate.shut()
         started = nil
+        closing = false
+        posing = false
         ahead = nil
         prepared?.cancel()
         prepared = nil
@@ -568,7 +585,11 @@ protocol Speaker: AnyObject {
         if !line.isEmpty, !silent {
             state = .working("Talking")
             diary.append("You said: \(line)")
-            await speaker.say(line)
+            closing = true
+            let whole = await speaker.say(line)
+            if !whole { diary.append("The owner cut you short there.") }
+            guard turn == mine else { return }
+            closing = false
         }
         if turn == mine { state = .idle }
     }
@@ -576,9 +597,12 @@ protocol Speaker: AnyObject {
     // MARK: Questions
 
     private func ask(_ line: String, _ mine: Int) async -> String? {
-        // Said while Claude was working, so it can't be an answer.
+        posing = true
         await speaker.say(line)
         guard turn == mine else { return nil }
+        posing = false
+        // Said before they had heard the question, so it can't be a yes to it.
+        if !extra.isEmpty { return extra.removeFirst() + Self.early }
         state = .asking(line)
         limit = Task { [patience] in
             try? await Task.sleep(for: .seconds(patience))
@@ -589,6 +613,8 @@ protocol Speaker: AnyObject {
         state = .working("Thinking")
         return said
     }
+    /// Added to an answer that came too soon. It makes any yes void.
+    private static let early = " (said before they heard your question)"
     private func answer(_ words: String?) {
         limit?.cancel()
         limit = nil

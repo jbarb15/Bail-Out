@@ -347,6 +347,7 @@ import UIKit
             if !cutter.open, last != "", Words.isStop(last) { ears.forget(); skip = 0; last = "" }
             // Nothing is being said after all, so the work goes on.
             if !cutter.open { runner.listened() }
+            voice.held = cutter.open
             if runner.state == .idle, Date().timeIntervalSince(lastWord) > 1800 {
                 note("half an hour of silence")
                 return await end(nil, saying: "I'll stop listening now.")

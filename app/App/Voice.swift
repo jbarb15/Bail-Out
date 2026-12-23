@@ -8,11 +8,13 @@ import AVFoundation
     private let apple = AVSpeechSynthesizer()
     private var tick: AVAudioPlayer?
     /// The last line asked for. The next one waits for it.
-    private var tail: Task<Void, Never>?
+    private var tail: Task<Bool, Never>?
     /// Raised when everything still to be said is void.
     private var round = 0
-    /// What is being said now, or nil.
+    /// What can be heard now, or nil.
     private(set) var line: String?
+    /// The owner is talking, so nothing new begins.
+    var held = false
     private(set) var paused = false
     private var current: Sound?
     var onNote: ((String) -> Void)?
@@ -25,7 +27,7 @@ import AVFoundation
         tick?.prepareToPlay()
     }
 
-    nonisolated func say(_ line: String) async { await add(line).value }
+    nonisolated func say(_ line: String) async -> Bool { await add(line).value }
     nonisolated func mutter(_ line: String) { MainActor.assumeIsolated { _ = add(line) } }
     nonisolated func hush() { MainActor.assumeIsolated { silence() } }
 
@@ -43,11 +45,12 @@ import AVFoundation
         paused = still
         ears.pause(still)
     }
-    @discardableResult private func add(_ words: String) -> Task<Void, Never> {
+    @discardableResult private func add(_ words: String) -> Task<Bool, Never> {
         let before = tail, mine = round
         let task = Task {
-            await before?.value
+            _ = await before?.value
             if round == mine { await speak(words, mine) }
+            return round == mine
         }
         tail = task
         return task
@@ -56,18 +59,29 @@ import AVFoundation
     private func speak(_ words: String, _ mine: Int) async {
         let pieces = Lines.pieces(words)
         guard !pieces.isEmpty else { return }
-        line = words
+        var patience = 6.0
+        while held, round == mine, patience > 0 {
+            try? await Task.sleep(for: .milliseconds(50))
+            patience -= 0.05
+        }
+        guard round == mine else { return }
         let sound = Sound()
         current = sound
+        /// From here on it can be heard.
+        let audible: @Sendable () -> Void = { [weak self] in Task { @MainActor in
+            guard let self, self.round == mine else { return }
+            self.line = words
+            if let wait = sound.first { self.onNote?(String(format: "voice began after %.1f s", wait)) }
+        } }
         for piece in pieces {
             guard round == mine else { return }
             // Each piece is made while the one before is heard.
             if let tongue { await tongue.speak(piece) { [ears] part in
-                if sound.add(part.count, rate: Tongue.rate), let wait = sound.first { Task { @MainActor in self.onNote?(String(format: "voice began after %.1f s", wait)) } }
                 guard sound.wanted else { return false }
+                if sound.add(part.count, rate: Tongue.rate) { audible() }
                 ears.play(part, rate: Tongue.rate)
                 return true
-            } } else { await say(apple: piece, sound) }
+            } } else { await say(apple: piece, sound, audible) }
         }
         // Until it has all been heard, but never for good.
         var waited = 0.0
@@ -106,7 +120,7 @@ import AVFoundation
         let mine = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == language && !$0.voiceTraits.contains(.isNoveltyVoice) }
         return mine.filter { $0.quality != .default }.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: language)
     }()
-    private func say(apple text: String, _ sound: Sound) async {
+    private func say(apple text: String, _ sound: Sound, _ audible: @escaping @Sendable () -> Void) async {
         let speech = AVSpeechUtterance(string: text)
         speech.voice = Self.best
         speech.rate = 0.52
@@ -119,7 +133,7 @@ import AVFoundation
             if let from = pcm.floatChannelData?[0] { for i in 0..<count { samples[i] = from[i * step] } }
             else if let from = pcm.int16ChannelData?[0] { for i in 0..<count { samples[i] = Float(from[i * step]) / 32_768 } }
             guard sound.wanted else { return }
-            _ = sound.add(count, rate: pcm.format.sampleRate)
+            if sound.add(count, rate: pcm.format.sampleRate) { audible() }
             ears.play(samples, rate: pcm.format.sampleRate)
         }
         await end.wait()
