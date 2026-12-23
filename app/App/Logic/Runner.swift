@@ -218,9 +218,9 @@ protocol Speaker: AnyObject {
             state = .working("Thinking")
             let (stream, feed) = AsyncStream<Event>.makeStream()
             events = feed
-            let asked = Date(), ask = news, mind = claude
+            let asked = Date(), told = news, mind = claude
             let think = Task {
-                do { feed.yield(.end(try await mind.next(ask) { feed.yield(.call($0)) })) } catch { feed.yield(.fail(error)) }
+                do { feed.yield(.end(try await mind.next(told) { feed.yield(.call($0)) })) } catch { feed.yield(.fail(error)) }
             }
             thinking = think
             let peek = Task { [body, glance] in
