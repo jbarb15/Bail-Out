@@ -96,10 +96,10 @@ func testClaude() async throws {
     same(rootReply.calls, ["toolu_1"])
     let branch = root.fork()
     let owed = [Outcome(id: "toolu_1", text: "Part.", failed: false, closer: Data([5, 6]))]
-    _ = try await branch.next(News(opening: "two", results: owed, picture: shot())) { _ in }
-    _ = try await root.next(News(opening: "three", results: owed, picture: shot())) { _ in }
+    _ = try await branch.next(News(opening: "zebra", results: owed, picture: shot())) { _ in }
+    _ = try await root.next(News(opening: "giraffe", results: owed, picture: shot())) { _ in }
     let late = String(decoding: twoPost.sent[2], as: UTF8.self)
-    expect(late.contains("three") && !late.contains("two"))
+    expect(late.contains("giraffe") && !late.contains("zebra"))
     same((object(twoPost.sent[2])["messages"] as? [Any])?.count, 3)
     // A closer look comes as a picture inside the result.
     let mixed = (((object(twoPost.sent[1])["messages"] as! [[String: Any]])[2])["content"] as! [[String: Any]])

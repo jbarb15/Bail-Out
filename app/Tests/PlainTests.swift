@@ -71,10 +71,10 @@ func testPurse() {
     var p = Purse(limit: 0.50, spent: 0, day: "2026-12-22")
     p.charge(Usage(output: 45_000), model: "claude-sonnet-5-6", day: "2026-12-22")
     expect(abs(p.spent - 0.45) < 1e-9)
-    // allows() adds a long answer to the input: 0.01875 + 0.025 don't fit, 0.0125 + 0.025 do.
+    // allows() adds a long answer to the input: 0.0275 + 0.025 don't fit, 0.0125 + 0.025 do.
     expect(p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-22"))
     expect(!p.allows(inputTokens: 5000, model: "claude-opus-5-6", day: "2026-12-22"))
-    expect(!p.allows(inputTokens: 7500, model: "claude-sonnet-5-6", day: "2026-12-22"))
+    expect(!p.allows(inputTokens: 11_000, model: "claude-sonnet-5-6", day: "2026-12-22"))
     expect(p.allows(inputTokens: 5000, model: "claude-haiku-5-5", day: "2026-12-22"))
     expect(p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-23"))
     p.charge(Usage(output: 1000), model: "claude-sonnet-5-6", day: "2026-12-23")
@@ -204,7 +204,7 @@ func testTools() {
     for k in ["Next", "12", "New page"] { expect(!key(k), k) }
     // The list is valid JSON, and each field that is needed exists.
     let list = try! JSONSerialization.jsonObject(with: Data(Tools.json.utf8)) as! [[String: Any]]
-    same(list.compactMap { $0["name"] as? String }, ["tap", "type", "press", "scroll", "open_app", "hold", "drag", "look", "ask", "done", "ignore"])
+    same(list.compactMap { $0["name"] as? String }, ["plan", "say", "tap", "type", "press", "scroll", "open_app", "hold", "drag", "zoom", "read_text", "look", "remember", "ask", "done", "ignore"])
     for tool in list {
         let schema = tool["input_schema"] as! [String: Any]
         let fields = Set((schema["properties"] as! [String: Any]).keys)

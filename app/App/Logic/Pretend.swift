@@ -25,7 +25,7 @@ final class PretendBrain: Brain {
             count += 1
             step(Call(id: "\(count)", name: "practice \(count)", move: .success(move)))
         }
-        // Turned, so that the next request isn't taken for more of this one.
-        return Reply(usage: Usage(), model: "practice", turned: true)
+        // It names no calls, so nothing is kept for the next request.
+        return Reply(usage: Usage(), model: "practice")
     }
 }

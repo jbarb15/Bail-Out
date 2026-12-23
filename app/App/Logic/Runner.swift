@@ -520,7 +520,7 @@ protocol Speaker: AnyObject {
     /// The conversation can go on from here with the next request.
     private func keep(_ claude: Brain, _ shown: [(Int, Int)], _ results: [Outcome], _ think: Task<Reply?, Never>, _ last: String, saying line: String) async {
         // Its answer has to end first.
-        guard let reply = await think.value else { return }
+        guard let reply = await think.value, !reply.calls.isEmpty else { return }
         var all = results
         if !last.isEmpty { all.append(Outcome(id: last, text: "Okay.", failed: false)) }
         let known = Set(all.map(\.id))
