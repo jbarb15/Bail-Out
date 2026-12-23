@@ -1,6 +1,6 @@
 name: App
-# Minutes on a Mac are scarce in a private repository. The slow jobs only run
-# by hand, or for a commit with [all] in its message.
+# Minutes on a Mac are scarce when the repository is private. The slow jobs only
+# run by hand, or for a commit with [all] in its message.
 on:
   workflow_dispatch:
   push:
