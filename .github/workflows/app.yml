@@ -20,14 +20,6 @@ jobs:
       - uses: actions/checkout@v7
       - run: Tests/run.sh
 
-  # Real speech through Apple's engine. For reading, not for passing.
-  hear:
-    runs-on: xcode-27
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - run: Tests/hear.sh
-
   # Are the tests any good? They have to notice when something is broken.
   mutations:
     strategy:

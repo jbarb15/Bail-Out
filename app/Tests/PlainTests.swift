@@ -220,3 +220,26 @@ func testTyping() {
         }
     }
 }
+
+func testHeard() {
+    func p(_ text: String, _ a: Double, _ b: Double) -> Heard.Piece { .init(text: text, start: a, end: b) }
+    let dot = Heard.Piece(text: ".", start: nil, end: nil)
+    var h = Heard()
+    h.take([p("open", 0, 0.4)], from: 0, until: 0.4, final: false)
+    h.take([p("Open", 0, 0.4), p(" Notes", 0.4, 0.9), dot], from: 0, until: 1, final: false)
+    same(h.words, "Open Notes.")
+    h.forget(at: 1.7)
+    same(h.words, "")
+    // The old sentence comes again, finished. It isn't a new request.
+    h.take([p("Open", 0, 0.4), p(" Notes", 0.4, 0.9), dot], from: 0, until: 1.9, final: true)
+    same(h.words, "")
+    // Even when the engine gives no times for the words.
+    h.take([.init(text: "Open Notes.", start: nil, end: nil)], from: 0, until: 1.9, final: true)
+    same(h.words, "")
+    // One stretch with the end of the old and the start of the new.
+    h.take([p("Notes", 0.4, 0.9), dot, p(" Scroll", 2.4, 2.7), p(" down", 2.7, 3), dot], from: 0.4, until: 3, final: false)
+    same(h.words, "Scroll down.")
+    h.take([p(" Scroll", 2.4, 2.7), p(" down", 2.7, 3), dot], from: 2.4, until: 3, final: true)
+    h.take([p(" and", 3.1, 3.3)], from: 3, until: 3.3, final: false)
+    same(h.words, "Scroll down. and")
+}

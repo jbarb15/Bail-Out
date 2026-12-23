@@ -10,22 +10,18 @@ final class Transcript: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private var analyzer: SpeechAnalyzer?
 
-    /// Seconds of sound given to the engine, and where the present request began.
+    /// Seconds of sound given to the engine.
     private var fed = 0.0
-    private var cut = 0.0
-    private var settled = ""
-    private var latest = ""
+    private var heard = Heard()
     var onNote: ((String) -> Void)?
     private func note(_ line: String) { DispatchQueue.main.async { self.onNote?(line) } }
 
-    var words: String { lock.withLock { (settled + latest).trimmingCharacters(in: .whitespacesAndNewlines) } }
+    var words: String { lock.withLock { heard.words } }
 
     /// Begins a new request. What was said before doesn't belong to it.
     func forget() {
         let analyzer = lock.withLock { () -> SpeechAnalyzer? in
-            cut = fed
-            settled = ""
-            latest = ""
+            heard.forget(at: fed)
             return self.analyzer
         }
         // Otherwise the engine might go on improving the old sentence.
@@ -50,22 +46,14 @@ final class Transcript: @unchecked Sendable {
         lock.withLock { self.format = format; self.analyzer = analyzer; self.feed = feed }
         Task.detached { [weak self] in
             do {
-                for try await result in transcriber.results { self?.take(result.text, final: result.isFinal, until: result.range.end.seconds) }
+                for try await result in transcriber.results { self?.take(result.text, final: result.isFinal, range: result.range) }
             } catch { self?.note("speech engine stopped: \(Transcript.short(error))") }
         }
         return true
     }
-    private func take(_ text: AttributedString, final: Bool, until end: Double) {
-        lock.withLock {
-            guard end > cut + 0.05 else { return }
-            // One result can reach back over the cut. Its older words are left out.
-            var words = ""
-            for run in text.runs {
-                if let range = run.audioTimeRange, (range.start.seconds + range.end.seconds) / 2 < cut { continue }
-                words += String(text[run.range].characters)
-            }
-            if final { settled += words; latest = "" } else { latest = words }
-        }
+    private func take(_ text: AttributedString, final: Bool, range: CMTimeRange) {
+        let pieces = text.runs.map { Heard.Piece(text: String(text[$0.range].characters), start: $0.audioTimeRange?.start.seconds, end: $0.audioTimeRange?.end.seconds) }
+        lock.withLock { heard.take(pieces, from: range.start.seconds, until: range.end.seconds, final: final) }
     }
 
     /// The form of the sound that comes next.

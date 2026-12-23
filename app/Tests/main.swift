@@ -25,6 +25,7 @@ await suite("cutter", testCutter)
 await suite("thumb", testThumb)
 await suite("tools", testTools)
 await suite("typing", testTyping)
+await suite("heard", testHeard)
 await suite("claude", testClaude)
 await suite("runner", testRunner)
 if let port = ProcessInfo.processInfo.environment["MOCK_PORT"] { await suite("network") { try await testNetwork(port) } }
