@@ -175,7 +175,7 @@ func testNetwork(_ port: String) async throws {
     same(await none.check(Level.fast.model), .key)
     same(await good.check("claude-none"), .model)
     // The first step arrives long before the answer ends.
-    let claude = Claude(model: Level.fast.model, post: good)
+    let ways = Ways(), claude = Claude(model: Level.fast.model, post: good, ways: ways)
     let began = Date()
     var times = [Double](), names = [String]()
     let reply = try await claude.next(News(opening: "slow", picture: shot())) { times.append(Date().timeIntervalSince(began)); names.append($0.name) }
@@ -184,6 +184,8 @@ func testNetwork(_ port: String) async throws {
     same(reply.usage.output, 9)
     // The server checks the second request against the first.
     _ = try await claude.next(News(results: [Outcome(id: "t1", text: "Done.", failed: false), Outcome(id: "t2", text: "Done.", failed: false)], picture: shot())) { _ in }
+    // It went on in the same conversation, and nothing had to be given up for it.
+    expect(ways.threads && ways.effort && ways.search)
     // Cancelled in the middle: over at once.
     let mind = Claude(model: Level.fast.model, post: good)
     let task = Task { try await mind.next(News(opening: "slow", picture: shot())) { _ in } }

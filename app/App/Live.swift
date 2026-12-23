@@ -16,6 +16,8 @@ import UIKit
     private var way: UInt8 = 0
     private var shape = CGSize.zero
     private var misses = 0
+    /// When it was last compared with a screenshot.
+    private var checked = 0.0
 
     var on: Bool { feed?.running == true && misses < 6 }
     var trusted: Bool { on && turn != nil }
@@ -24,6 +26,8 @@ import UIKit
     func image(way: UInt8, since: Double) async -> CGImage? {
         guard let feed, trusted, let turn else { return nil }
         guard way == self.way, let frame = feed.newest, frame.size == shape else { self.turn = nil; return nil }
+        // Now and then a true screenshot, in case the frames stand still.
+        guard ProcessInfo.processInfo.systemUptime - checked < 45 else { return nil }
         guard frame.at >= since, ProcessInfo.processInfo.systemUptime - frame.at < 6 else { return nil }
         return await feed.image(turn, scale: 1)
     }
@@ -51,6 +55,7 @@ import UIKit
         turn = best.0
         self.way = way
         shape = size
+        checked = ProcessInfo.processInfo.systemUptime
         misses = 0
     }
 
@@ -154,7 +159,8 @@ final class Feed: Frames, SCStreamOutput, SCStreamDelegate, @unchecked Sendable 
         let facts = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         if let raw = facts?[.status] as? NSNumber, let status = SCFrameStatus(rawValue: raw.intValue) {
             switch status {
-            case .idle: return
+            // Nothing has changed, so the last frame is still true.
+            case .idle: return lock.withLock { latest?.at = ProcessInfo.processInfo.systemUptime }
             case .stopped: return lock.withLock { alive = false; latest = nil }
             case .blank, .suspended: return lock.withLock { latest = nil }
             default: break
