@@ -146,10 +146,10 @@ extension BrainFault {
 func testNetwork(_ port: String) async throws {
     let base = URL(string: "http://127.0.0.1:\(port)")!
     let good = Anthropic(base: base) { "sk-test" }, bad = Anthropic(base: base) { "wrong" }, none = Anthropic(base: base) { nil }
-    expect(await good.check(Claude.quick) == nil)
-    expect(await bad.check(Claude.quick) == .key)
-    expect(await none.check(Claude.quick) == .key)
-    expect(await good.check("claude-none") == .model)
+    same(await good.check(Claude.quick), nil)
+    same(await bad.check(Claude.quick), .key)
+    same(await none.check(Claude.quick), .key)
+    same(await good.check("claude-none"), .model)
     // The first step arrives long before the answer ends.
     let claude = Claude(model: Claude.quick, post: good)
     let began = Date()
