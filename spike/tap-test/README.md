@@ -5,6 +5,11 @@ second test: typing, scrolling, and listening and speaking while Calculator is
 in front. It hears "twelve times twelve", types it into Calculator, then types
 ones until it hears "stop". What follows describes the first test.
 
+**Second test, 2026-12-22, build 9:** typing, scrolling, speaking, listening and
+stopping all work with Calculator in front. The report says hearing failed, but
+the owner answered the question ("144", heard correctly) and the test was waiting
+for the question itself.
+
 Answers one question before anything else gets built: can an app on an iPad Air,
 installed for free and with no Mac, open another app and tap in it?
 
