@@ -161,7 +161,8 @@ func testFinder() async {
     s = set((0..<30).map { _ in .steps([.open(app: "Notes")]) })
     s.runner.fresh = 0
     s.runner.speaking("show me the second note in my garden folder")
-    try await Task.sleep(for: .seconds(0.8))
+    // Long enough for one more, also on a slow Mac.
+    for _ in 0..<300 where s.script.news.count <= Runner.drafts { try await Task.sleep(for: .milliseconds(10)) }
     same(s.script.news.count, Runner.drafts)
     s.runner.stop()
 
