@@ -265,6 +265,18 @@ final class FakeBrain: Brain {
     s.runner.heard("go to the next one of these")
     await idle(s)
     expect(s.script.news.last?.results.last?.text.contains("changed nothing") == true)
+    s = set([.steps([.scroll(.down, share: 0.4, x: 0.5, y: 0.5), .done("")])])
+    s.body.onAct = { [body = s.body] _ in body.grays = [90] }
+    s.runner.heard("show me a bit more of it")
+    await idle(s)
+    same(s.script.news.count, 1)
+    // New words during the very last step get a second thought.
+    s = set([.steps([type("a")]), .steps([.done("")])])
+    s.body.onAct = { [runner = s.runner] _ in runner.heard("and put a title on top") }
+    s.runner.heard("fill in that page over there")
+    await idle(s)
+    same(s.script.news.last?.words, ["and put a title on top"])
+    same(s.script.news.last?.hard, true)
     // An answer in plain words, without a step, is remembered too.
     s = set([.plain("Paris."), .steps([.done("")])])
     s.runner.heard("what is the capital of France")
