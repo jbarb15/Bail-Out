@@ -70,7 +70,7 @@ import UIKit
         began = Date()
         log = []
         status = "Allow Local Network if iPadOS asks."
-        note("pairing started")
+        note("pairing started, \(Awake.start() ? "staying awake" : "short background time")")
         let request = SelfPair()
         pending = request
         request.onPublished = { [weak self] in
@@ -81,6 +81,7 @@ import UIKit
             guard let self else { return }
             pending = nil
             pairing = false
+            Awake.stop()
             do {
                 try PairStore.save(result.get())
                 paired = true
@@ -118,6 +119,7 @@ import UIKit
         after = nil
         began = Date()
         log = []
+        Awake.start()
         background = UIApplication.shared.beginBackgroundTask(withName: "Tap test") { [weak self] in
             MainActor.assumeIsolated { self?.note("out of background time"); self?.release() }
         }
@@ -143,6 +145,7 @@ import UIKit
         }
     }
     private func release() {
+        if outcome != .running { Awake.stop() }
         guard background != .invalid else { return }
         UIApplication.shared.endBackgroundTask(background)
         background = .invalid

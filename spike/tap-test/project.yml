@@ -37,7 +37,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         NSLocalNetworkUsageDescription: Bail-Out pairs this iPad with itself so it can tap for you.
         NSBonjourServices: ["_remotepairing-pairable-host._tcp", "_remotepairing._tcp"]
-        UIBackgroundModes: [processing]
+        UIBackgroundModes: [audio, processing]
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*"]
     dependencies:
       - sdk: SystemConfiguration.framework

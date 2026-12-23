@@ -40,7 +40,7 @@ import UIKit
             MainActor.assumeIsolated {
                 guard let self else { return }
                 // Once iOS runs the continued task it keeps the app awake.
-                if self.hold.running { self.release() }
+                if self.hold.running || Awake.on { self.release() }
                 else { self.finish(id, .failure(FlightFault.pairTimeout)) }
             }
         }
