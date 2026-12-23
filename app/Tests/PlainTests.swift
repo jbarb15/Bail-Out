@@ -182,6 +182,12 @@ func testThumb() {
     for i in 0..<n where i % Thumb.across < Thumb.across / 2 { half[i] = 20 }
     let left = Thumb(cells: half)
     same(white.share(white), 0)
+    // A tick in a small circle is a change, though the screen as a whole hardly shows it.
+    var ticked = white.cells
+    ticked[34 * Thumb.across + 48] = 200
+    let tick = Thumb(cells: ticked)
+    expect(tick.share(white) < 0.001)
+    expect(!tick.still(white, at: (0.5, 0.5)) && tick.still(white, at: (0.1, 0.1)) && white.still(white, at: (0.5, 0.5)))
     expect(abs(white.share(left) - 0.5) < 0.01)
     expect(white.change(left, x: 0.2, y: 0.5) > 200)
     same(white.change(left, x: 0.8, y: 0.5), 0)

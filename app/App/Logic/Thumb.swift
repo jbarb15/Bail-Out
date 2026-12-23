@@ -19,6 +19,10 @@ struct Thumb: Equatable {
         }
         return count == 0 ? 255 : Double(sum) / Double(count)
     }
+    /// Nothing happened, not even something as small as a tick where the finger was.
+    func still(_ other: Thumb, at spot: (x: Double, y: Double)?) -> Bool {
+        share(other) < 0.001 && (spot.map { change(other, x: $0.x, y: $0.y) } ?? 0) < 0.2
+    }
     /// The share of the screen that looks different. The status bar with its
     /// clock and microphone dot doesn't count.
     func share(_ other: Thumb) -> Double {

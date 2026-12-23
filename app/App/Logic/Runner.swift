@@ -547,7 +547,7 @@ protocol Speaker: AnyObject {
                         record()
                         if ending, let last, last.stirs {
                             guard let now = await look(mine, nil, after: last, was: newest.thumb) else { return }
-                            if now.thumb.share(newest.thumb) < 0.001 { turnedDown("Not over yet: the last step changed nothing on the screen. Look at the new picture."); continue }
+                            if now.thumb.still(newest.thumb, at: last.aimed) { turnedDown("Not over yet: the last step changed nothing on the screen. Look at the new picture."); continue }
                         }
                         // It finished what it was told. New words are a new request.
                         await keep(mind, shown, results, think, call.id, saying: line, mine)
@@ -736,8 +736,8 @@ protocol Speaker: AnyObject {
                 continue
             }
             guard let fresh = await look(mine, nil, after: last, was: launched ?? newest.thumb) else { return }
-            if last?.aimed != nil, fresh.thumb.share(picture.thumb) < 0.001, let i = results.lastIndex(where: { !$0.failed }) {
-                results[i] = Outcome(id: results[i].id, text: "Done, but nothing on the screen changed.", failed: false)
+            if let spot = last?.aimed, fresh.thumb.still(picture.thumb, at: spot), let i = results.lastIndex(where: { !$0.failed }) {
+                results[i] = Outcome(id: results[i].id, text: "Done, but no change can be seen.", failed: false)
             }
             picture = fresh
             // What it has only just asked to see must reach it first.
