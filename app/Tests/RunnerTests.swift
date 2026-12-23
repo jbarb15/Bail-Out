@@ -19,6 +19,7 @@ import Foundation
     nonisolated func act(_ move: Move) async throws { try await take(move) }
     func take(_ move: Move) async throws {
         if case .open(let name) = move, let error = fails[name] { throw error }
+        if case .press(_, let times, _, _) = move, times > 60 { throw Snag(words: "1 to 60 times") }
         acts.append(move)
         if slow > 0 { try? await Task.sleep(for: .seconds(slow)) }
     }
@@ -362,6 +363,40 @@ final class FakeBrain: Brain {
     s.runner.heard("Biology")
     await idle(s)
     same(s.script.news[1].words, ["Biology"])
+
+    // Every question to Claude is counted: the one that ends a request exactly,
+    // and one that was cut short as if it had been answered.
+    let one = Purse.cost(Usage(input: 100, output: 10), model: Claude.quick)
+    s = set([.steps([type("a")]), .steps([.done("ok")])])
+    s.runner.heard("write the letter a for me")
+    await idle(s)
+    expect(abs(s.runner.purse.spent - 2 * one) < 1e-12, "\(s.runner.purse.spent / one)")
+    s = set([.after(0.3, [type("a")])])
+    s.runner.heard("write the letter a for me")
+    try await Task.sleep(for: .seconds(0.05))
+    s.runner.stop()
+    try await Task.sleep(for: .seconds(0.05))
+    expect(s.runner.purse.spent > one, "\(s.runner.purse.spent)")
+
+    // "Stop listening" isn't answered in the middle.
+    s = set([.after(0.3, [type("a")])])
+    s.runner.heard("write the letter a for me")
+    try await Task.sleep(for: .seconds(0.05))
+    s.runner.stop()
+    s.runner.speaking("stop listening")
+    try await Task.sleep(for: .seconds(0.1))
+    same(s.speaker.said, [])
+
+    // A picture from long ago isn't used for a new request.
+    s = set([.steps([.done("ok")])])
+    s.runner.fresh = 0.02
+    s.runner.speaking("hey")
+    try await Task.sleep(for: .seconds(0.05))
+    let old = s.body.pictures
+    s.runner.heard("write the letter a for me")
+    await until("a request") { !s.script.news.isEmpty }
+    expect(s.body.pictures > old)
+    await idle(s)
 
     // Practice without a key: yes, and no.
     for (answer, deletes) in [("yes", true), ("no", false)] {

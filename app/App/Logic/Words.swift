@@ -29,6 +29,8 @@ enum Words {
         if ["never mind", "nevermind", "cancel that", "cancel", "abort", "forget it", "hold on", "bail out", "bailout"].contains(joined) { return true }
         return all.contains("stop") && all.allSatisfy { $0 == "stop" || filler.contains($0) }
     }
+    /// For while something is under way. Stopping once too often does no harm.
+    static func endsInStop(_ text: String) -> Bool { false }
     static func isYes(_ text: String) -> Bool {
         let all = pieces(text)
         let yes: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "absolutely", "definitely", "correct"]

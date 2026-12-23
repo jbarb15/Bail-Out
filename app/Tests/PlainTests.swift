@@ -56,6 +56,8 @@ func testRules() {
     expect(press("cmd+enter") != .go)
     expect(press("cmd+backspace") != .go)
     same(press("backspace", "delete the last word"), .go)
+    // In a list, the same key deletes the thing itself.
+    same(press("backspace", "delete the email"), .confirm("delete the email"))
     same(press("backspace", "delete the line I typed", true), .confirm("delete the line I typed"))
     same(Rules.judge(.open(app: "Send Anywhere")), .go)
 }
@@ -99,6 +101,19 @@ func testInstant() {
     for s in ["open notes", "open", "open the page about cells and", "write open notes and"] { expect(Instant.ahead(s) == nil, s) }
 }
 
+func testLeash() {
+    let leash = Leash()
+    let mine = leash.hold()
+    expect(leash.holds(mine))
+    leash.cut()
+    // A step that began before the stop stays void, a new one is fine.
+    expect(!leash.holds(mine) && leash.holds(leash.hold()))
+    for words in ["wait that's wrong, stop", "and then the news said stop!", "stop"] { expect(Words.endsInStop(words), words) }
+    for words in ["stop the timer", "write about whales", ""] { expect(!Words.endsInStop(words), words) }
+    // Its own voice doesn't stop it, but the owner can cut in on a line about topics.
+    expect(Echo.interrupts("the topic is stop", saying: "The topic is whales."))
+    expect(!Echo.interrupts("stopped stop", saying: "Say stop at any time."))
+}
 func testCutter() {
     var c = Cutter()
     /// Feeds 0.1 s ticks until something is cut.

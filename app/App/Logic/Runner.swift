@@ -42,6 +42,9 @@ protocol Speaker: AnyObject {
     private let today: () -> String
     private let own: Int32
 
+    /// Seconds for which a picture taken ahead can be used.
+    var fresh = 3.0
+
     static let longest = 40
     /// A new conversation begins after this many pictures. Each request sends
     /// all of its pictures again, and that takes time.
