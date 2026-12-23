@@ -8,7 +8,7 @@ concurrency:
   group: tap-test
   cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: xcode-27
@@ -56,6 +56,7 @@ jobs:
           plutil -p build/Payload/BailOut.app/Info.plist
           (cd build && zip -qry Bail-Out-tap-test.ipa Payload)
           ls -la build/Bail-Out-tap-test.ipa
+          python3 -c "import zipfile; assert zipfile.ZipFile('build/Bail-Out-tap-test.ipa').testzip() is None"
       - uses: actions/upload-artifact@v7
         with:
           name: Bail-Out-tap-test
@@ -63,3 +64,16 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 14
+      # A copy on a branch of its own, replaced each time, so that the file can
+      # be checked with the installer's code before anyone installs it.
+      - name: Keep the newest build on the builds branch
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/builds"
+          mkdir "$out" && cp spike/tap-test/build/Bail-Out-tap-test.ipa "$out/"
+          cd "$out" && git init -q -b builds && git add .
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "Tap test build ${{ github.run_number }} from $GITHUB_SHA"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" builds
