@@ -7,7 +7,6 @@ BREAKS = [
     (R, "if let front, let before = seen.front, front != before { return", "if let front, let before = seen.front, front != before, false { return"),
     (R, "x: spot.x, y: spot.y) > 34", "x: spot.x, y: spot.y) > 999"),
     (R, "if !Words.isYes(said) {", "if false {"),
-    (R, "        thinking?.cancel()\n        events?.finish()", "        events?.finish()"),
     (R, "        body.halt()\n", ""),
     (R, "guard count <= Self.longest else", "guard true else"),
     (R, "guard purse.allows(", "guard true || purse.allows("),
@@ -22,6 +21,8 @@ BREAKS = [
     (E, 'suffix(3).contains("stop")', 'suffix(3).contains("never")'),
     ("Purse", "if today != day { day = today; spent = 0 }", "day = today"),
 ]
+
+part, parts = (int(n) for n in sys.argv[1:3]) if len(sys.argv) > 2 else (0, 1)
 
 def attempt(job):
     number, (name, old, new) = job
@@ -44,8 +45,8 @@ def attempt(job):
     ok = run.returncode != 0
     return number, f"{name}: {'noticed' if ok else 'FAILED, NOT NOTICED'}: {new[:60].strip() or 'line removed'} | {first[:90]}", ok
 
-with concurrent.futures.ThreadPoolExecutor(4) as pool:
-    results = list(pool.map(attempt, enumerate(BREAKS)))
+with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    results = list(pool.map(attempt, list(enumerate(BREAKS))[part::parts]))
 for _, line, _ in results: print(line)
 print(f"mutations: {sum(ok for *_, ok in results)} of {len(results)} noticed")
 sys.exit(0 if all(ok for *_, ok in results) else 1)

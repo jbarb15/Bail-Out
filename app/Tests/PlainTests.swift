@@ -124,6 +124,7 @@ func testCutter() {
     _ = c.update("scroll down", at: 20)
     cuts = until(20, 23) { _ in 0 }
     same(cuts.map(\.1), [.sure("scroll down")])
+    expect(cuts[0].0 > 21.4, "\(cuts[0].0)")
     // Stop is obeyed at once, once, and isn't a request afterwards.
     same(c.update("Stop", at: 30), .stop)
     expect(c.update("Stop.", at: 30.2) == nil)

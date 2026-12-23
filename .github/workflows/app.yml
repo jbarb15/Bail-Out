@@ -22,11 +22,14 @@ jobs:
 
   # Are the tests any good? They have to notice when something is broken.
   mutations:
+    strategy:
+      matrix:
+        part: [0, 1, 2]
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: python3 Tests/mutate.py
+      - run: python3 Tests/mutate.py ${{ matrix.part }} 3
 
   # The app's screens, in a simulated iPad. It can't be paired, so it only shows
   # what the app looks like.
