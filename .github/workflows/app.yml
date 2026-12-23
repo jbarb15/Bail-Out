@@ -1,0 +1,99 @@
+name: App
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/app.yml']
+concurrency:
+  group: app
+  cancel-in-progress: true
+permissions:
+  contents: write
+defaults:
+  run:
+    working-directory: app
+jobs:
+  logic:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: Tests/run.sh
+
+  # The app's screens, in a simulated iPad. It can't be paired, so it only shows
+  # what the app looks like.
+  looks:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/build/engine
+          key: engine-sim-${{ hashFiles('app/Engine/**') }}
+          restore-keys: engine-sim-
+      - name: Build for the simulator
+        run: |
+          export CARGO_TARGET_DIR="$PWD/build/engine" IPHONEOS_DEPLOYMENT_TARGET=27.0
+          (cd Engine/device && rustup target add aarch64-apple-ios-sim && cargo build --locked --release --target aarch64-apple-ios-sim)
+          cp build/engine/aarch64-apple-ios-sim/release/libroamrun_device.a .
+          command -v xcodegen || brew install --quiet xcodegen
+          xcodegen generate
+          xcodebuild -project BailOut.xcodeproj -scheme BailOut -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=NO -quiet build
+      - name: Take pictures
+        run: Tests/looks.sh
+      - name: Keep the pictures on the looks branch
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: app/Tests/keep.sh looks app/build/looks/*
+
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/build/engine
+          key: engine-${{ hashFiles('app/Engine/**') }}
+          restore-keys: engine-
+      - name: Build the engine
+        run: |
+          export CARGO_TARGET_DIR="$PWD/build/engine" IPHONEOS_DEPLOYMENT_TARGET=27.0
+          (cd Engine/device && rustup target add aarch64-apple-ios && cargo build --locked --release --target aarch64-apple-ios)
+          cp build/engine/aarch64-apple-ios/release/libroamrun_device.a .
+      - name: Build the app
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          xcodegen generate
+          xcodebuild -project BailOut.xcodeproj -scheme BailOut -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/app \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            -quiet build
+      - name: Package
+        run: |
+          mkdir -p build/Payload
+          cp -R build/app/Build/Products/Release-iphoneos/BailOut.app build/Payload/
+          cp LICENSE-MobileDive NOTICE-MobileDive build/Payload/BailOut.app/
+          cp Engine/device/THIRD-PARTY-LICENSES.txt build/Payload/BailOut.app/
+          lipo -info build/Payload/BailOut.app/BailOut
+          nm -u build/Payload/BailOut.app/BailOut | grep -E "_(rr|flight|bail)_" && exit 1
+          plutil -p build/Payload/BailOut.app/Info.plist
+          (cd build && zip -qry Bail-Out.ipa Payload)
+          ls -la build/Bail-Out.ipa
+          python3 -c "import zipfile; assert zipfile.ZipFile('build/Bail-Out.ipa').testzip() is None"
+      # A copy on a branch of its own, replaced each time, so that the file can
+      # be checked with the installer's code before anyone installs it.
+      - name: Keep the newest build on the builds branch
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: app/Tests/keep.sh builds app/build/Bail-Out.ipa

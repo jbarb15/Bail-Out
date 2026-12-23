@@ -1,0 +1,221 @@
+import Foundation
+
+func testMapping() {
+    for turn in PanelTurn.allCases {
+        same(PanelTurn.measured(sent: PanelTurn.feeler, landed: turn.seen(PanelTurn.feeler)), turn)
+        for p in [CGPoint(x: 0.72, y: 0.62), CGPoint(x: 0.1, y: 0.9)] {
+            let back = turn.seen(turn.panel(p))
+            expect(abs(back.x - p.x) < 1e-9 && abs(back.y - p.y) < 1e-9)
+        }
+    }
+    expect(PanelTurn.measured(sent: PanelTurn.feeler, landed: CGPoint(x: 0.5, y: 0.5)) == nil)
+    // Measured on the iPad: landscape with the home indicator at the right (way 3).
+    same(PanelTurn(way: 3), .threeQuarters)
+    same(PanelTurn(way: 1), PanelTurn.none)
+    same(PanelTurn(way: 2), .half)
+    same(PanelTurn(way: 4), .quarter)
+    expect(PanelTurn(way: 0) == nil)
+}
+
+func testWords() {
+    for s in ["stop", "Stop!", "Okay, STOP", "stop stop stop", "no wait stop", "Stop it.", "never mind", "Cancel that", "bail out stop"] { expect(Words.isStop(s), s) }
+    for s in ["stop the timer", "nonstop", "", "don't let it stop working on my essay", "bus stop", "write stop signs are red"] { expect(!Words.isStop(s), s) }
+    for s in ["yes", "Yeah.", "yes, go ahead", "do it", "Sure", "yes please", "go ahead", "okay do it"] { expect(Words.isYes(s), s) }
+    for s in ["yes but don't send it", "no", "yesterday", "wait yes no", "", "go", "please", "you do it that", "yes change the title first"] { expect(!Words.isYes(s), s) }
+    for s in ["no", "No, don't", "nope", "stop", "don't send it"] { expect(Words.isNo(s), s) }
+    expect(!Words.isNo("yes"))
+    expect(Words.isGoodbye("Stop listening.") && !Words.isGoodbye("stop"))
+    expect(Echo.interrupts("your page is stop", saying: "Your page is ready."))
+    expect(!Echo.interrupts("your page is ready", saying: "Your page is ready."))
+    expect(!Echo.interrupts("the bus stop", saying: "The bus stop is on Main Street."))
+}
+
+func testRules() {
+    func tap(_ what: String, _ commits: Bool = false) -> Rules.Verdict { Rules.judge(.tap(x: 0.5, y: 0.5, times: 1, what: what, commits: commits)) }
+    func press(_ keys: String, _ why: String = "", _ commits: Bool = false) -> Rules.Verdict { Rules.judge(.press(Chord(keys)!, times: 1, why: why, commits: commits)) }
+    func type(_ text: String, _ into: String, enter: Bool = false, _ commits: Bool = false) -> Rules.Verdict { Rules.judge(.type(text: text, into: into, enter: enter, commits: commits)) }
+    same(tap("Bold button"), .go)
+    same(tap("Next", true), .confirm("Next"))
+    // The word decides, even when Claude says it's harmless.
+    for what in ["Send", "Submit", "Turn in", "Delete page", "Buy now", "Post", "Pay", "Turn in button", "the blue Send button", "Close and delete", "Place order", "Send button in the bottom right corner"] {
+        same(tap(what), .confirm(what))
+    }
+    for what in ["Postcard template", "Cancel", "Cancel button", "Don't delete", "Payton's notes", "Sender name", "The history of the post office in America", "New page"] { same(tap(what), .go) }
+    same(type("hunter2", "Password field"), .refuse("password"))
+    same(type("4111111111111111", "Card number"), .refuse("payment"))
+    same(type("4111 1111 1111 1111", "text box"), .refuse("payment"))
+    same(type("1234567890123", "text box"), .go)
+    same(type("The mitochondria is the powerhouse of the cell.", "page", enter: true), .go)
+    same(type("weather in Boston", "address bar", enter: true), .go)
+    expect(type("See you at 5", "Message", enter: true) != .go)
+    expect(type("line one\nline two", "Message") != .go)
+    same(type("See you at 5", "Message"), .go)
+    same(press("cmd+b", "bold"), .go)
+    same(press("enter", "new line"), .go)
+    expect(press("enter", "send the message") != .go)
+    expect(press("cmd+enter") != .go)
+    expect(press("cmd+backspace") != .go)
+    same(press("backspace", "delete the last word"), .go)
+    same(press("backspace", "delete the line I typed", true), .confirm("delete the line I typed"))
+    same(Rules.judge(.open(app: "Send Anywhere")), .go)
+}
+
+func testPurse() {
+    // Haiku: $0.10 in, $0.125 written, $0.01 read, $0.50 out per million, up to 100,000 tokens in.
+    same(Purse.cost(Usage(input: 100_000), model: "claude-haiku-5-5"), 0.01)
+    expect(abs(Purse.cost(Usage(input: 1_000_000, output: 200_000), model: "claude-haiku-5-5") - 1.0) < 1e-9)
+    expect(abs(Purse.cost(Usage(input: 1000, cacheWrite: 2000, cacheRead: 50_000, output: 400), model: "claude-haiku-5-5") - 0.00105) < 1e-9)
+    expect(abs(Purse.cost(Usage(input: 1000, cacheWrite: 2000, cacheRead: 50_000, output: 400), model: "claude-sonnet-5-6") - 0.016) < 1e-9)
+    // An unknown model is never undercounted.
+    expect(Purse.cost(Usage(input: 1000, output: 1000), model: "claude-next") > Purse.cost(Usage(input: 1000, output: 1000), model: "claude-sonnet-5-6"))
+    var p = Purse(limit: 0.50, spent: 0, day: "2026-12-22")
+    p.charge(Usage(output: 45_000), model: "claude-sonnet-5-6", day: "2026-12-22")
+    expect(abs(p.spent - 0.45) < 1e-9)
+    // allows() adds a full answer to the input: 0.0125 + 0.04096.
+    expect(!p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-22"))
+    expect(p.allows(inputTokens: 5000, model: "claude-haiku-5-5", day: "2026-12-22"))
+    expect(p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-23"))
+    p.charge(Usage(output: 1000), model: "claude-sonnet-5-6", day: "2026-12-23")
+    expect(abs(p.spent - 0.01) < 1e-9)
+    same(Purse.today(Date(timeIntervalSince1970: 1_798_000_000), zone: TimeZone(identifier: "America/New_York")!), "2026-12-22")
+}
+
+func testInstant() {
+    func open(_ s: String, _ app: String) { same(Instant.move(s), .open(app: app)) }
+    open("Open Notes.", "notes")
+    open("Please open OneNote", "onenote")
+    open("Hey Bail-Out, open up Safari please", "safari")
+    open("Can you open the calculator app", "calculator")
+    open("Switch to Google Chrome", "google chrome")
+    same(Instant.move("Go home"), .press(Chord("home")!, times: 1, why: "home screen", commits: false))
+    same(Instant.move("scroll down"), .scroll(.down, share: 0.4, x: 0.5, y: 0.5))
+    same(Instant.move("Undo that."), .press(Chord("cmd+z")!, times: 1, why: "undo", commits: false))
+    for s in ["open my biology notes", "open Notes and write hello", "open a new tab", "open", "open the third link on this page", "scroll down to the references", "what is twelve times twelve", "undo the last three changes", "go to the next slide in my deck"] {
+        expect(Instant.move(s) == nil, "\(s) -> \(String(describing: Instant.move(s)))")
+    }
+    same(Instant.ahead("Open Notes and"), "notes")
+    same(Instant.ahead("okay open OneNote and make a page"), "onenote")
+    same(Instant.ahead("open google chrome then"), "google chrome")
+    for s in ["open notes", "open", "open the page about cells and", "write open notes and"] { expect(Instant.ahead(s) == nil, s) }
+}
+
+func testCutter() {
+    var c = Cutter()
+    /// Feeds 0.1 s ticks until something is cut.
+    func until(_ from: Double, _ to: Double, quiet: (Double) -> Double) -> [(Double, Cutter.Cut)] {
+        var out = [(Double, Cutter.Cut)](), t = from
+        while t < to + 0.001 { if let cut = c.tick(at: t, quiet: quiet(t)) { out.append((t, cut)) }; t += 0.05 }
+        return out
+    }
+    // A pause inside the name of an app doesn't cut it in two.
+    expect(c.update("open one", at: 0) == nil)
+    expect(until(0, 0.25) { _ in 0.0 }.isEmpty)
+    expect(c.update("open OneNote", at: 0.3) == nil)
+    var cuts = until(0.3, 3) { max(0, $0 - 0.35) }
+    same(cuts.map(\.1), [.maybe("open OneNote"), .sure("open OneNote")])
+    expect(cuts[1].0 < 1.1, "\(cuts[1].0)")
+    expect(until(3, 6) { _ in 9 }.isEmpty)
+    // Nobody stops after "and".
+    _ = c.update("open Notes and", at: 10)
+    cuts = until(10, 13) { max(0, $0 - 10) }
+    same(cuts.map(\.1), [.sure("open Notes and")])
+    expect(cuts[0].0 > 11.4)
+    // Music never gets quiet.
+    _ = c.update("scroll down", at: 20)
+    cuts = until(20, 23) { _ in 0 }
+    same(cuts.map(\.1), [.sure("scroll down")])
+    // Stop is obeyed at once, once, and isn't a request afterwards.
+    same(c.update("Stop", at: 30), .stop)
+    expect(c.update("Stop.", at: 30.2) == nil)
+    expect(until(30, 32) { _ in 5 }.isEmpty)
+    expect(!c.open)
+    // It wasn't a stop after all.
+    same(c.update("stop", at: 40), .stop)
+    expect(c.update("stop the timer", at: 40.4) == nil)
+    same(until(40.4, 43) { max(0, $0 - 40.5) }.map(\.1), [.maybe("stop the timer"), .sure("stop the timer")])
+    // A mark that is added later doesn't start the wait again.
+    _ = c.update("open notes", at: 50)
+    _ = c.update("Open Notes.", at: 50.5)
+    cuts = until(50.55, 52) { $0 - 50 }
+    same(cuts.last?.1, .sure("Open Notes."))
+    expect(cuts.last!.0 < 50.8)
+}
+
+func testThumb() {
+    let n = Thumb.across * Thumb.down
+    let white = Thumb(cells: [UInt8](repeating: 250, count: n))
+    var half = white.cells
+    for i in 0..<n where i % Thumb.across < Thumb.across / 2 { half[i] = 20 }
+    let left = Thumb(cells: half)
+    same(white.share(white), 0)
+    expect(abs(white.share(left) - 0.5) < 0.01)
+    expect(white.change(left, x: 0.2, y: 0.5) > 200)
+    same(white.change(left, x: 0.8, y: 0.5), 0)
+    expect(white.change(left, x: 0, y: 0.999) > 200)
+    // The clock in the status bar isn't a change.
+    var clock = white.cells
+    for i in 0..<Thumb.across * 3 { clock[i] = 0 }
+    same(white.share(Thumb(cells: clock)), 0)
+    same(white.share(Thumb(cells: [])), 1)
+}
+
+func testTools() {
+    func read(_ name: String, _ json: String) -> Result<Move, Tools.Refused> {
+        Tools.read(name, try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any], width: 1180, height: 820)
+    }
+    func refused(_ r: Result<Move, Tools.Refused>, line: Int = #line) { if case .success(let m) = r { expect(false, "\(m)", line: line) } else { checks += 1 } }
+    same(read("tap", #"{"target":"Bold","x":590,"y":410,"commits":false}"#), .success(.tap(x: 0.5, y: 0.5, times: 1, what: "Bold", commits: false)))
+    same(read("tap", #"{"target":"Bold","x":590,"y":410}"#), .success(.tap(x: 0.5, y: 0.5, times: 1, what: "Bold", commits: true)))
+    refused(read("tap", #"{"target":"Bold","x":1181,"y":410,"commits":false}"#))
+    refused(read("tap", #"{"target":"Bold","x":-1,"y":410,"commits":false}"#))
+    refused(read("tap", #"{"target":"Bold","x":"590","y":410,"commits":false}"#))
+    refused(read("tap", #"{"target":"Bold","x":true,"y":410,"commits":false}"#))
+    refused(read("tap", #"{"x":590,"y":410,"commits":false}"#))
+    same(read("type", #"{"field":"page","text":"  two spaces\n","commits":false}"#), .success(.type(text: "  two spaces\n", into: "page", enter: false, commits: false)))
+    refused(read("type", #"{"field":"page","text":"","commits":false}"#))
+    same(read("press", #"{"keys":"Command+Shift+T","effect":"reopen","commits":false}"#), .success(.press(Chord("cmd+shift+t")!, times: 1, why: "reopen", commits: false)))
+    same(read("press", #"{"keys":"backspace","effect":"","times":900,"commits":false}"#), .success(.press(Chord("backspace")!, times: 60, why: "", commits: false)))
+    for keys in ["", "cmd+", "hyper+a", "cmd+cmd+a", "ctrl+cmd+q", "cmd+home", "F5"] { refused(read("press", "{\"keys\":\"\(keys)\",\"effect\":\"\",\"commits\":false}")) }
+    same(read("scroll", #"{"direction":"down","amount":"page"}"#), .success(.scroll(.down, share: 0.65, x: 0.5, y: 0.5)))
+    refused(read("scroll", #"{"direction":"sideways","amount":"page"}"#))
+    same(read("open_app", #"{"name":"OneNote"}"#), .success(.open(app: "OneNote")))
+    same(read("look", #"{"seconds":60}"#), .success(.look(seconds: 5)))
+    same(read("ignore", "{}"), .success(.ignore))
+    refused(read("format_disk", "{}"))
+    refused(read("drag", #"{"target":"a","from_x":1,"from_y":1,"to_x":1,"to_y":1}"#))
+    func key(_ what: String) -> Bool { Move.tap(x: 0, y: 0, times: 1, what: what, commits: false).keypad }
+    for k in ["7", "the 7 key", "+", "equals", "plus button", "zero"] { expect(key(k), k) }
+    for k in ["Next", "12", "New page"] { expect(!key(k), k) }
+    // The list is valid JSON, and each field that is needed exists.
+    let list = try! JSONSerialization.jsonObject(with: Data(Tools.json.utf8)) as! [[String: Any]]
+    same(list.compactMap { $0["name"] as? String }, ["tap", "type", "press", "scroll", "open_app", "hold", "drag", "look", "ask", "done", "ignore"])
+    for tool in list {
+        let schema = tool["input_schema"] as! [String: Any]
+        let fields = Set((schema["properties"] as! [String: Any]).keys)
+        expect(Set(schema["required"] as! [String]).isSubset(of: fields))
+        same(tool["eager_input_streaming"] as? Bool, true)
+    }
+    expect(Tools.json.range(of: "\"target\"")!.lowerBound < Tools.json.range(of: "\"commits\"")!.lowerBound)
+}
+
+func testTyping() {
+    same(Typing.way("It’s “fine”"), .keys("It's \"fine\""))
+    same(Typing.way("Café"), .clipboard("Café"))
+    same(Typing.way("a\tb"), .clipboard("a\tb"))
+    let long = String(repeating: "word ", count: 100)
+    same(Typing.way(long), .clipboard(long))
+    // The clipboard didn't work here a moment ago.
+    same(Typing.way(long, again: true), .keys(long))
+    expect(Typing.names("one note").contains("onenote"))
+    expect(Typing.names("Microsoft Word").contains("Word"))
+    expect(Typing.names("Calculator app.").contains("Calculator"))
+    same(Typing.names("Chrome").first, "Chrome")
+    for way in [Heading.down, .up, .left, .right] {
+        for (x, y) in [(0.5, 0.5), (0.0, 0.0), (0.99, 0.99)] {
+            let (a, b) = Typing.path(way, share: 0.65, x: x, y: y)
+            for v in [a.x, a.y, b.x, b.y] { expect((0.13...0.87).contains(v)) }
+            let moved = way == .down || way == .up ? a.y - b.y : a.x - b.x
+            expect(abs(abs(moved) - 0.65) < 1e-9 && (moved > 0) == (way == .down || way == .right), "\(way) \(a) \(b)")
+        }
+    }
+}

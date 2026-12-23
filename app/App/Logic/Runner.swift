@@ -1,0 +1,515 @@
+import Foundation
+
+/// The iPad, as the loop needs it.
+protocol Body: AnyObject {
+    func picture() async throws -> Picture
+    /// The process in front, or nil when iPadOS doesn't say.
+    func front() async -> Int32?
+    func act(_ move: Move) async throws
+    /// Ends a step under way.
+    func halt()
+    func rest(_ seconds: Double) async
+}
+/// Something Claude can work around, in words for Claude.
+struct Snag: Error { let words: String }
+/// The iPad can't be worked any more, in words for the owner.
+struct Broken: Error { let spoken: String }
+
+protocol Speaker: AnyObject {
+    func say(_ line: String) async
+    func hush()
+}
+
+/// Turns what the owner says into steps, one request at a time.
+@MainActor final class Runner {
+    enum State: Equatable { case idle, working(String), asking(String) }
+
+    private(set) var state = State.idle { didSet { if state != oldValue { onState?(state) } } }
+    private(set) var purse: Purse { didSet { onPurse?(purse) } }
+    var onState: ((State) -> Void)?
+    var onPurse: ((Purse) -> Void)?
+    /// For the report. Never anything heard, typed or seen.
+    var onNote: ((String) -> Void)?
+    /// Seconds to wait for an answer to a question.
+    var patience = 25.0
+    /// How long after asking the screen is looked at again.
+    var glance = 0.3
+
+    private let brain: () -> Brain
+    private let model: String
+    private let body: Body
+    private let speaker: Speaker
+    private let today: () -> String
+    private let own: Int32
+
+    static let longest = 40
+    /// A new conversation begins after this many pictures. Each request sends
+    /// all of its pictures again, and that takes time.
+    static let pictures = 8
+
+    /// What happened since Start, in words.
+    private var diary = [String]()
+    /// Raised to make everything under way void.
+    private var turn = 0
+    private var job: Task<Void, Never>?
+    private var thinking: Task<Void, Never>?
+    private var events: AsyncStream<Event>.Continuation?
+    private var extra = [String]()
+
+    // While the owner is still talking.
+    private var started: (words: String, gate: Gate)?
+    private var ahead: String?
+    private var prepared: Task<Picture?, Never>?
+
+    private var question: CheckedContinuation<String?, Never>?
+    private var limit: Task<Void, Never>?
+
+    init(model: String, brain: @escaping () -> Brain, body: Body, speaker: Speaker, purse: Purse, own: Int32 = -1, today: @escaping () -> String = { Purse.today() }) {
+        self.model = model
+        self.brain = brain
+        self.body = body
+        self.speaker = speaker
+        self.purse = purse
+        self.own = own
+        self.today = today
+    }
+
+    /// Claude is thinking about words that may not be the last.
+    var early: Bool { started != nil }
+    func setLimit(_ dollars: Double) { purse.limit = dollars }
+    /// Without a word.
+    func end() { drop() }
+
+    // MARK: What the ears report
+
+    /// The words so far. Saves time by getting ready.
+    func speaking(_ words: String) {
+        guard state == .idle || started != nil else { return }
+        if let begun = started {
+            if Words.plain(begun.words) == Words.plain(words) { return }
+            let opened = ahead
+            drop()
+            ahead = opened
+        }
+        if let app = Instant.ahead(words), ahead != app {
+            ahead = app
+            prepared?.cancel()
+            let mine = turn
+            prepared = Task { [body] in
+                guard self.turn == mine else { return nil }
+                do { try await body.act(.open(app: app)) } catch { return nil }
+                await body.rest(Move.open(app: app).rest)
+                return try? await body.picture()
+            }
+        } else if prepared == nil, Instant.move(words) == nil {
+            prepared = Task { [body] in try? await body.picture() }
+        }
+    }
+    /// The request is probably over. Claude begins, but nothing is done yet.
+    func guess(_ words: String) {
+        guard state == .idle, started == nil, Instant.move(words) == nil else { return }
+        let gate = Gate()
+        started = (words, gate)
+        begin(words, gate: gate)
+    }
+    /// A finished request.
+    func heard(_ words: String) {
+        if Words.isStop(words) { return stop() }
+        if case .asking = state { return answer(words) }
+        if let begun = started {
+            started = nil
+            if Words.plain(begun.words) == Words.plain(words) { return begun.gate.open() }
+            drop()
+        }
+        guard state == .idle else {
+            extra.append(words)
+            events?.yield(.interrupted)
+            return
+        }
+        if let move = Instant.move(words) { return instant(move, words) }
+        begin(words, gate: nil)
+    }
+    /// Ends everything at once. The answer to a request already sent is thrown away.
+    func stop() {
+        let busy = state != .idle && started == nil
+        drop()
+        guard busy else { return }
+        diary.append("The owner said stop.")
+        onNote?("stopped by the owner")
+        let mine = turn
+        Task { if self.turn == mine { await speaker.say("Stopped.") } }
+    }
+    private func drop() {
+        turn += 1
+        started?.gate.shut()
+        started = nil
+        ahead = nil
+        prepared?.cancel()
+        prepared = nil
+        body.halt()
+        speaker.hush()
+        thinking?.cancel()
+        events?.finish()
+        events = nil
+        job = nil
+        extra = []
+        answer(nil)
+        state = .idle
+    }
+
+    // MARK: Without Claude
+
+    private func instant(_ move: Move, _ words: String) {
+        turn += 1
+        let mine = turn
+        prepared = nil
+        ahead = nil
+        state = .working(Self.label(move))
+        diary.append("The owner said: \(words)")
+        job = Task {
+            do {
+                try await body.act(move)
+                guard turn == mine else { return }
+                diary.append("You \(move.told).")
+                onNote?("done without Claude")
+                state = .idle
+            } catch let broken as Broken { await finish(mine, broken.spoken)
+            } catch {
+                // A name that isn't an app, for example. Claude can find out what was meant.
+                guard turn == mine else { return }
+                state = .idle
+                begin(words, gate: nil, noted: true)
+            }
+        }
+    }
+
+    // MARK: With Claude
+
+    private enum Event { case call(Call), end(Reply), fail(Error), changed(Picture), interrupted }
+
+    private func begin(_ words: String, gate: Gate?, noted: Bool = false) {
+        turn += 1
+        let mine = turn
+        let ready = prepared
+        prepared = nil
+        extra = []
+        state = .working("Thinking")
+        job = Task { await run(words, mine, gate: gate, ready: ready, noted: noted) }
+    }
+
+    private func run(_ request: String, _ mine: Int, gate: Gate?, ready: Task<Picture?, Never>?, noted: Bool) async {
+        let earlier = Self.short(diary)
+        var words = request, steps = [String](), count = 0, restarts = 0, wrote = noted
+        func alive() -> Bool { turn == mine }
+        func note(_ line: String) { steps.append(line); diary.append("You \(line).") }
+
+        guard var picture = await look(mine, ready) else { return }
+        var claude = brain()
+        var shown = [(picture.width, picture.height)]
+        func opening() -> String { Prompt.opening(words, before: earlier, steps: steps, day: Self.day, screen: picture) }
+        var news = News(opening: opening(), picture: picture)
+
+        while alive() {
+            let size = Claude.estimate(pictures: shown, words: words.count + 60 * steps.count + earlier.reduce(0) { $0 + $1.count })
+            guard purse.allows(inputTokens: size, model: model, day: today()) else {
+                await gate?.wait()
+                return await finish(mine, "That's today's spending limit. You can raise it in Settings.")
+            }
+            state = .working("Thinking")
+            let (stream, feed) = AsyncStream<Event>.makeStream()
+            events = feed
+            let asked = Date(), ask = news, mind = claude
+            let think = Task {
+                do { feed.yield(.end(try await mind.next(ask) { feed.yield(.call($0)) })) } catch { feed.yield(.fail(error)) }
+            }
+            thinking = think
+            let peek = Task { [body, glance] in
+                await body.rest(glance)
+                guard !Task.isCancelled, let now = try? await body.picture() else { return }
+                feed.yield(.changed(now))
+            }
+            defer { peek.cancel(); think.cancel() }
+
+            /// The newest look at the screen, for a check before a tap.
+            var newest = picture, stale = false
+            var results = [Outcome](), given = 0, skip: String?, last: Move?, again = false, over: Reply?
+
+            events: for await event in stream {
+                guard alive() else { return }
+                switch event {
+                case .interrupted:
+                    if given == 0, let gate, !gate.isOpen { continue }
+                    if given == 0 { again = true; break events }
+                    skip = skip ?? "Not done. The owner just said something new. Read it first."
+
+                case .changed(let now):
+                    newest = stale ? newest : now
+                    // The page was still coming in. Better to ask again than to act on half of it.
+                    if given == 0, now.thumb.share(picture.thumb) > 0.12, restarts < 3 {
+                        restarts += 1
+                        picture = now
+                        again = true
+                        break events
+                    }
+
+                case .fail(let error):
+                    charge(Usage(cacheWrite: size), alive())
+                    if error is CancellationError { return }
+                    let fault = error as? BrainFault ?? .muddled("\(type(of: error))")
+                    onNote?("Claude: \(fault)")
+                    if case .muddled = fault, restarts < 3 {} else if given > 0, fault == .offline || fault == .busy, restarts < 3 {} else {
+                        await gate?.wait()
+                        return await finish(mine, fault.spoken)
+                    }
+                    // Begin a new conversation where this one broke off.
+                    restarts += 1
+                    over = Reply(usage: Usage(), model: model, turned: true)
+                    break events
+
+                case .end(let reply):
+                    charge(reply.usage, true, reply.model)
+                    onNote?(String(format: "Claude answered in %.1f s with %d step%@, %d tokens in, %d from its memory, %d out", Date().timeIntervalSince(asked), given, given == 1 ? "" : "s", reply.usage.prompt, reply.usage.cacheRead, reply.usage.output))
+                    over = reply
+                    break events
+
+                case .call(let call):
+                    given += 1
+                    await gate?.wait()
+                    guard alive() else { return }
+                    if let why = skip { results.append(Outcome(id: call.id, text: why, failed: true)); continue }
+                    count += 1
+                    guard count <= Self.longest else { return await finish(mine, "This is taking too many steps, so I stopped.") }
+                    func turnedDown(_ why: String) { results.append(Outcome(id: call.id, text: why, failed: true)); skip = "Not done, because an earlier step wasn't." }
+
+                    let move: Move
+                    switch call.move {
+                    case .failure(let refused):
+                        onNote?("step not understood: \(call.name)")
+                        turnedDown(refused.why)
+                        continue
+                    case .success(let m): move = m
+                    }
+                    onNote?("step: \(call.name)")
+
+                    switch move {
+                    case .done(let line):
+                        if !wrote { diary.append("The owner said: \(words)"); wrote = true }
+                        // It finished what it was told. New words are a new request.
+                        let next = extra
+                        await finish(mine, line)
+                        if !next.isEmpty, turn == mine { begin(next.joined(separator: " "), gate: nil) }
+                        return
+                    case .ignore:
+                        onNote?("not meant for Bail-Out")
+                        if steps.isEmpty { return await finish(mine, "") }
+                        // Talk in the room doesn't end what is under way.
+                        results.append(Outcome(id: call.id, text: "Then go on with the request.", failed: false))
+                        continue
+                    case .ask(let line):
+                        guard let said = await ask(line, mine) else { return await finish(mine, "") }
+                        steps.append("asked: \(line) The owner answered: \(said)")
+                        results.append(Outcome(id: call.id, text: "The owner's answer follows.", failed: false))
+                        extra.insert(said, at: 0)
+                        skip = "Not done. Read the owner's answer first."
+                        continue
+                    case .look(let seconds):
+                        await body.rest(seconds)
+                        results.append(Outcome(id: call.id, text: "Waited.", failed: false))
+                        skip = "Not done yet. Look at the new picture first."
+                        last = move
+                        continue
+                    default: break
+                    }
+                    if !wrote { diary.append("The owner said: \(words)"); wrote = true }
+
+                    switch Rules.judge(move) {
+                    case .go: break
+                    case .refuse:
+                        turnedDown("Bail-Out never enters passwords or payment details. The owner has to do that by hand.")
+                        continue
+                    case .confirm(let what):
+                        guard let said = await ask("Say yes to confirm: \(what).", mine) else {
+                            return await finish(mine, "Okay, I didn't do it.", silent: !alive())
+                        }
+                        if !Words.isYes(said) {
+                            note("did not do this, because the owner didn't agree: \(what)")
+                            results.append(Outcome(id: call.id, text: "Not done. The owner didn't agree. Their words follow.", failed: true))
+                            extra.insert(said, at: 0)
+                            skip = "Not done. Read the owner's words first."
+                            continue
+                        }
+                        stale = true
+                    }
+                    if let why = await unsafe(move, seen: picture, newest: &newest, stale: stale, after: last) {
+                        guard alive() else { return }
+                        onNote?("step held back: the screen changed")
+                        turnedDown(why)
+                        continue
+                    }
+                    guard alive() else { return }
+                    state = .working(Self.label(move))
+                    do { try await body.act(move) } catch let broken as Broken { return await finish(mine, broken.spoken) } catch {
+                        guard alive() else { return }
+                        onNote?("step failed: \(call.name)")
+                        turnedDown((error as? Snag)?.words ?? "It didn't work.")
+                        continue
+                    }
+                    guard alive() else { return }
+                    note(move.told)
+                    results.append(Outcome(id: call.id, text: "Done.", failed: false))
+                    if move.leaps { skip = "Not done yet. Look at the new picture first." }
+                    stale = true
+                    last = move
+                    // The next step may need what this one opened, such as a cursor.
+                    if !move.keypad, !move.leaps { await body.rest(0.12) }
+                }
+            }
+            guard alive() else { return }
+            think.cancel()
+            peek.cancel()
+            events = nil
+
+            if again, over == nil {
+                // Asked too early. The same conversation goes on, with better news.
+                charge(Usage(cacheWrite: size), true)
+                if news.opening != nil {
+                    if !extra.isEmpty { words += ". " + extra.joined(separator: ". "); extra = [] }
+                    news.opening = opening()
+                } else { news.words += extra; extra = [] }
+                news.picture = picture
+                continue
+            }
+            if let last, case .look = last {} else if let last { await body.rest(max(0, last.rest - 0.12)) }
+            guard alive(), let fresh = await look(mine, nil) else { return }
+            if last?.aimed != nil, fresh.thumb.share(picture.thumb) < 0.001, let i = results.lastIndex(where: { !$0.failed }) {
+                results[i] = Outcome(id: results[i].id, text: "Done, but nothing on the screen changed.", failed: false)
+            }
+            picture = fresh
+            if over?.turned == true || shown.count >= Self.pictures {
+                if !extra.isEmpty { words += ". " + extra.joined(separator: ". "); extra = [] }
+                claude = brain()
+                shown = [(picture.width, picture.height)]
+                news = News(opening: opening(), picture: picture)
+            } else {
+                shown.append((picture.width, picture.height))
+                news = News(results: results, words: extra, picture: picture)
+                extra = []
+            }
+        }
+    }
+
+    /// Why a step can't be taken as planned, or nil when it can.
+    private func unsafe(_ move: Move, seen: Picture, newest: inout Picture, stale: Bool, after last: Move?) async -> String? {
+        if case .open = move { return nil }
+        let front = await body.front()
+        if case .press(let chord, _, _, _) = move, chord.key == "home" { return nil }
+        if let front, front == own { return "This is Bail-Out's own screen. Use open_app to go to the app you need." }
+        if let front, let before = seen.front, front != before { return "Not done. Another app came to the front. Look at the new picture." }
+        guard let spot = move.aimed else { return nil }
+        if move.keypad, last?.keypad == true { return nil }
+        if stale {
+            if let last { await body.rest(min(0.3, last.rest)) }
+            guard let now = try? await body.picture() else { return "Not done. There was no picture of the screen." }
+            newest = now
+        }
+        guard newest.width == seen.width else { return "Not done. The iPad was turned. Look at the new picture." }
+        return newest.thumb.change(seen.thumb, x: spot.x, y: spot.y) > 34 ? "Not done. The screen changed at that spot. Look at the new picture." : nil
+    }
+
+    private func look(_ mine: Int, _ ready: Task<Picture?, Never>?) async -> Picture? {
+        if let first = await ready?.value { return turn == mine ? first : nil }
+        for wait in [0.0, 0.5, 1.5] {
+            if wait > 0 { await body.rest(wait) }
+            guard turn == mine else { return nil }
+            do { return try await body.picture() } catch let broken as Broken {
+                await finish(mine, broken.spoken)
+                return nil
+            } catch { onNote?("no picture") }
+        }
+        await finish(mine, "I can't see the screen. Open Bail-Out and press Start again.")
+        return nil
+    }
+    private func charge(_ usage: Usage, _ counts: Bool, _ served: String? = nil) {
+        if counts || usage.prompt > 0 { purse.charge(usage, model: served ?? model, day: today()) }
+    }
+    private func finish(_ mine: Int, _ line: String, silent: Bool = false) async {
+        guard turn == mine else { return }
+        extra = []
+        events = nil
+        thinking?.cancel()
+        started = nil
+        ahead = nil
+        if !line.isEmpty, !silent {
+            state = .working("Talking")
+            diary.append("You said: \(line)")
+            await speaker.say(line)
+        }
+        if turn == mine { state = .idle }
+    }
+
+    // MARK: Questions
+
+    private func ask(_ line: String, _ mine: Int) async -> String? {
+        // Said while Claude was working, so it can't be an answer.
+        await speaker.say(line)
+        guard turn == mine else { return nil }
+        state = .asking(line)
+        limit = Task { [patience] in
+            try? await Task.sleep(for: .seconds(patience))
+            if !Task.isCancelled { self.answer(nil) }
+        }
+        let said = await withCheckedContinuation { question = $0 }
+        guard turn == mine else { return nil }
+        state = .working("Thinking")
+        return said
+    }
+    private func answer(_ words: String?) {
+        limit?.cancel()
+        limit = nil
+        question?.resume(returning: words)
+        question = nil
+    }
+
+    // MARK: Words
+
+    private static func label(_ move: Move) -> String {
+        switch move {
+        case .tap, .hold: return "Tapping"
+        case .drag: return "Dragging"
+        case .scroll: return "Scrolling"
+        case .type: return "Typing"
+        case .press: return "Pressing a key"
+        case .open(let app): return "Opening \(app)"
+        case .look: return "Waiting"
+        case .ask, .done, .ignore: return "Thinking"
+        }
+    }
+    /// The newest part of the diary that fits.
+    private static func short(_ all: [String]) -> [String] {
+        var room = 5000
+        return Array(all.reversed().prefix { room -= $0.count; return room > 0 }.reversed().suffix(50))
+    }
+    private static var day: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.dateFormat = "EEEE, d MMMM yyyy"
+        return f.string(from: Date())
+    }
+}
+
+/// Holds steps back until the owner has finished talking.
+@MainActor final class Gate {
+    private(set) var isOpen = false
+    private var waiting = [CheckedContinuation<Void, Never>]()
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+    /// Whoever waits goes on, and finds that its request is void.
+    func shut() { open() }
+}

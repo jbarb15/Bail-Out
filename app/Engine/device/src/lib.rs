@@ -832,6 +832,7 @@ enum Input {
     /// What fingers do: a tap, a swipe, a pinch placed.
     Touch(Vec<Touch>),
     Type(Vec<(u64, bool)>),
+    Keys(Vec<Step>),
     Paste(String),
     Button(u64, u64, u64),
     AppSwitcher,
@@ -1287,6 +1288,7 @@ fn input_time(input: &Input) -> Duration {
     let own = match input {
         Input::Touch(steps) => steps.iter().map(|s| if let Touch::Wait(ms) = s { *ms } else { 0 }).sum(),
         Input::Type(strokes) => strokes.len() as u64 * 200,
+        Input::Keys(steps) => steps.len() as u64 * 100,
         // Sent once for each kind of text it is put in as (three), at 50 KB/s at least.
         Input::Paste(text) => 5_000 + text.len() as u64 * 3 / 50,
         Input::Button(_, _, hold) => *hold,
@@ -1685,13 +1687,31 @@ async fn send(link: &mut Link, input: &Input) -> Result<(), String> {
             // The text goes onto the device's pasteboard, then Command-V as a keyboard would press it.
             let mut board = PasteboardServiceClient::connect_rsd(&mut link.handle, &mut link.handshake)
                 .await.map_err(|e| format!("pasteboard service: {e:?}"))?;
+            // What the owner had copied goes back afterwards. Text only, and a
+            // pasteboard that doesn't answer isn't waited for.
+            let kept = match tokio::time::timeout(Duration::from_millis(600), board.get(GENERAL_PASTEBOARD)).await {
+                Ok(Ok(before)) => before.text().filter(|old| !old.is_empty() && old != text),
+                Ok(Err(_)) | Err(_) => {
+                    // A late answer would be taken for the next one's.
+                    board = PasteboardServiceClient::connect_rsd(&mut link.handle, &mut link.handshake)
+                        .await.map_err(|e| format!("pasteboard service: {e:?}"))?;
+                    None
+                }
+            };
             board.set_text(text, GENERAL_PASTEBOARD).await.map_err(|e| format!("pasteboard: {e:?}"))?;
-            press(link, &[
+            let pasted = press(link, &[
                 Step::Key(LEFT_COMMAND, ButtonState::Down), Step::Key(KEY_V, ButtonState::Down),
                 Step::Key(KEY_V, ButtonState::Up), Step::Key(LEFT_COMMAND, ButtonState::Up),
-            ]).await
+            ]).await;
+            if let Some(old) = kept {
+                // The app reads the pasteboard a little after the keys.
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                let _ = tokio::time::timeout(Duration::from_millis(1500), board.set_text(&old, GENERAL_PASTEBOARD)).await;
+            }
+            pasted
         }
         Input::Type(strokes) => press(link, &type_steps(strokes)).await,
+        Input::Keys(steps) => press(link, steps).await,
         Input::Spotlight => press(link, &[
             Step::Key(LEFT_COMMAND, ButtonState::Down), Step::Key(0x2c, ButtonState::Down),
             Step::Wait(80), Step::Key(0x2c, ButtonState::Up), Step::Key(LEFT_COMMAND, ButtonState::Up),
@@ -3230,3 +3250,4 @@ pub unsafe extern "C" fn sky_watch_close(reader:*mut SkyWatch){
 #[path = "Reach.rs"] mod flight_reach;
 // Added by Bail-Out.
 mod loopback;
+mod moves;

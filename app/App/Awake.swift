@@ -29,18 +29,5 @@ import AVFoundation
         player = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
-
-    /// One second of 8 kHz, 16-bit, mono silence as a WAV file.
-    private static var silence: Data {
-        let bytes: UInt32 = 16_000
-        var wav = Data("RIFF".utf8)
-        func add<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } }
-        add(36 + bytes)
-        wav.append(contentsOf: "WAVEfmt ".utf8)
-        add(UInt32(16)); add(UInt16(1)); add(UInt16(1)); add(UInt32(8000)); add(UInt32(16_000)); add(UInt16(2)); add(UInt16(16))
-        wav.append(contentsOf: "data".utf8)
-        add(bytes)
-        wav.append(Data(count: Int(bytes)))
-        return wav
-    }
+    private static var silence: Data { Wave.file([Int16](repeating: 0, count: 8000), rate: 8000) }
 }

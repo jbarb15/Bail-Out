@@ -4,13 +4,17 @@ import Foundation
 /// run one after another on a queue of their own.
 final class Hands: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Bail-Out hands", qos: .userInitiated)
+    /// Questions that may be asked while a finger is moving.
+    private let lookups = DispatchQueue(label: "Bail-Out lookups", qos: .userInitiated)
     private let flag = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
     private var device: OpaquePointer?
     private var context: OpaquePointer?
+    private var names: OpaquePointer?
 
     init() { flag.initialize(to: 0) }
     deinit {
         if let context { flight_context_free(context) }
+        if let names { flight_names_free(names) }
         if let device { rr_device_close(device) }
         flag.deallocate()
     }
@@ -18,14 +22,27 @@ final class Hands: @unchecked Sendable {
     private func run<T>(_ work: @escaping () -> T) async -> T {
         await withCheckedContinuation { reply in queue.async { reply.resume(returning: work()) } }
     }
+    private func ask<T>(_ work: @escaping () -> T) async -> T {
+        await withCheckedContinuation { reply in lookups.async { reply.resume(returning: work()) } }
+    }
     /// Ends whatever is under way. A finger that is down is lifted first.
     func stop() { rr_flag_raise(flag) }
+    /// The same, but the connection can be used again right after.
+    func halt() {
+        rr_flag_raise(flag)
+        queue.async { [self] in rr_flag_lower(flag) }
+    }
     func close() async {
         stop()
-        await run { [self] in
+        // Lookups use the connection too, so they end first.
+        await ask { [self] in
             if let context { flight_context_free(context) }
-            if let device { rr_device_close(device) }
+            if let names { flight_names_free(names) }
             context = nil
+            names = nil
+        }
+        await run { [self] in
+            if let device { rr_device_close(device) }
             device = nil
         }
     }
@@ -42,7 +59,10 @@ final class Hands: @unchecked Sendable {
             }
             rr_device_stop_at(device, flag)
             rr_device_bare_inputs(device, true)
-            context = flight_context_new()
+            lookups.sync {
+                context = flight_context_new()
+                names = flight_names_new()
+            }
             return .at(.done, .none, port: port, ms: Int(result.total_ms))
         }
     }
@@ -107,11 +127,45 @@ final class Hands: @unchecked Sendable {
         return (try? JSONDecoder().decode(Answer.self, from: Data(text.utf8))) ?? Answer(why: "unreadable answer")
     }
 
-    /// Panel coordinates, 0…1.
-    func tap(_ p: CGPoint) async -> Answer {
-        await run { [self] in device.map { Self.answer(rr_device_tap($0, p.x, p.y)) } ?? Answer(why: "not connected") }
+    private func act(_ work: @escaping (OpaquePointer) -> UnsafeMutablePointer<CChar>?) async -> Answer {
+        await run { [self] in device.map { Self.answer(work($0)) } ?? Answer(why: "not connected") }
     }
-    /// A finger from one panel point to another, held still before it lifts.
+    /// Panel coordinates, 0…1.
+    func tap(_ p: CGPoint, times: Int = 1) async -> Answer {
+        await run { [self] in
+            guard let device else { return Answer(why: "not connected") }
+            var answer = Answer(why: "no tap")
+            for i in 0..<max(1, times) {
+                if i > 0 { usleep(70_000) }
+                answer = Self.answer(rr_device_tap(device, p.x, p.y))
+                guard answer.ok else { break }
+            }
+            return answer
+        }
+    }
+    /// Scrolls exactly as far as the finger goes, with no fling at the end.
+    func glide(_ a: CGPoint, _ b: CGPoint, ms: UInt32) async -> Answer { await act { bail_glide($0, a.x, a.y, b.x, b.y, ms) } }
+    /// Keys held together, such as "cmd+shift+t".
+    func chord(_ name: String, times: Int) async -> Answer { await act { bail_chord($0, name, UInt32(times)) } }
+    func home() async -> Answer { await act { rr_device_button($0, "home") } }
+    /// Opens the touch and key channels, so that the first step is quick too.
+    func warm() async -> Bool { await run { [self] in device.map { flight_warm($0) } ?? false } }
+    /// How iPadOS says its picture is turned. 0 when it doesn't say.
+    func way() async -> UInt8 { await run { [self] in device.map { rr_device_way($0) } ?? 0 } }
+    @discardableResult func loadNames() async -> Bool {
+        await ask { [self] in
+            guard let names, let device else { return false }
+            return flight_names_load(names, device)
+        }
+    }
+    /// The one installed app with this name under its icon.
+    func identifier(_ name: String) async -> String? {
+        await ask { [self] in
+            guard let names, let device else { return nil }
+            return Self.text(flight_resolve_application(names, device, name))
+        }
+    }
+    /// A finger from one panel point to another, or resting on one.
     func swipe(_ a: CGPoint, _ b: CGPoint, ms: UInt32) async -> Answer {
         await run { [self] in device.map { Self.answer(rr_device_swipe($0, a.x, a.y, b.x, b.y, ms)) } ?? Answer(why: "not connected") }
     }
@@ -128,9 +182,9 @@ final class Hands: @unchecked Sendable {
     }
     /// The process in front.
     func front() async -> Answer {
-        await run { [self] in
-            guard let device, let context else { return Answer(why: "not connected") }
-            return Self.answer(flight_context_read(context, device, 1800))
+        await ask { [self] in
+            guard let context, let device else { return Answer(why: "not connected") }
+            return Self.answer(flight_context_read(context, device, 1200))
         }
     }
     func screenshot() async -> (png: Data?, why: String) {

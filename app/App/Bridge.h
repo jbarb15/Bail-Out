@@ -10,6 +10,11 @@ void rr_device_close(RRDevice *);
 void rr_device_bare_inputs(RRDevice *, bool);
 void rr_device_stop_at(RRDevice *, const uint8_t *);
 void rr_flag_raise(uint8_t *);
+void rr_flag_lower(uint8_t *);
+char *rr_device_button(RRDevice *, const char *);
+// Engine/device/src/moves.rs
+char *bail_chord(RRDevice *, const char *, uint32_t times);
+char *bail_glide(RRDevice *, double, double, double, double, uint32_t);
 uint8_t rr_device_way(RRDevice *);
 char *rr_device_screen(RRDevice *);
 char *rr_device_tap(RRDevice *, double, double);

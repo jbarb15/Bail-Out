@@ -1,4 +1,4 @@
-name: BailOutTapTest
+name: BailOut
 options:
   deploymentTarget:
     iOS: '27.0'
@@ -9,7 +9,7 @@ settings:
     TARGETED_DEVICE_FAMILY: '2'
     ENABLE_DEBUG_DYLIB: NO
     SUPPORTS_MACCATALYST: NO
-    MARKETING_VERSION: '0.1'
+    MARKETING_VERSION: '1.0'
     CURRENT_PROJECT_VERSION: 1
 targets:
   BailOut:
