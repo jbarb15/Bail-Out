@@ -42,7 +42,7 @@ struct Settings: View {
                     }
                     .pickerStyle(.segmented)
                 } header: { Text("How smart") } footer: {
-                    Text("**Smart** (Claude Sonnet) is right for nearly everything. **Smartest** (Claude Opus) thinks hardest and costs about twice as much. **Fast** (Claude Haiku) costs very little, but misses more of what you mean.")
+                    Text("**Smart** (Claude Sonnet) is right for nearly everything. **Smartest** (Claude Opus) thinks hardest and costs about twice as much. **Cheapest** (Claude Haiku) costs very little, but often misunderstands and then takes longer.")
                 }
                 Section {
                     Toggle("Live view", isOn: $pilot.watches)

@@ -40,9 +40,10 @@ struct Purse: Equatable {
         spent += Self.cost(u, model: model)
     }
     /// Whether a long answer still fits under the limit.
-    func allows(inputTokens: Int, model: String, day today: String) -> Bool {
+    /// `kept` is the part Anthropic still has ready from a moment ago.
+    func allows(inputTokens: Int, kept: Int = 0, model: String, day today: String) -> Bool {
         let used = today == day ? spent : 0
-        return used + Self.cost(Usage(cacheWrite: inputTokens, output: Claude.lengthy), model: model) <= limit
+        return used + Self.cost(Usage(cacheWrite: max(inputTokens - kept, 0), cacheRead: kept, output: Claude.lengthy), model: model) <= limit
     }
     static func today(_ date: Date = Date(), zone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)

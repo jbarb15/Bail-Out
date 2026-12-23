@@ -151,7 +151,7 @@ import Vision
             answer = await hands.swipe(try await panel(x1, y1), try await panel(x2, y2), ms: 900, hold: hold)
         case .scroll(let heading, let share, let x, let y):
             let (a, b) = Typing.path(heading, share: share, x: x, y: y)
-            answer = await hands.glide(try await panel(a.x, a.y, aimed: false), try await panel(b.x, b.y, aimed: false), ms: UInt32(300 + share * 500), hold: hold)
+            answer = await hands.glide(try await panel(a.x, a.y, aimed: false), try await panel(b.x, b.y, aimed: false), ms: UInt32(180 + share * 350), hold: hold)
         case .type(let text, let field, let enter, _):
             answer = await type(text, field, enter, hold)
         case .press(let chord, let times, _, _):

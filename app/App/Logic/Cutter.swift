@@ -50,7 +50,8 @@ struct Cutter {
             defer { clear() }
             return .sure(text)
         }
-        if !half, still >= 0.2, quiet >= 0.25, guessed != plain {
+        // Where it never gets quiet, no new word for a moment is enough to begin thinking.
+        if !half, still >= 0.2 && quiet >= 0.25 || still >= 0.6 && !half, guessed != plain {
             guessed = plain
             return .maybe(text)
         }

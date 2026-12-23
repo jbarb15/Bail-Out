@@ -31,14 +31,18 @@ enum Words {
     }
     /// For while something is under way. Stopping once too often does no harm.
     static func endsInStop(_ text: String) -> Bool { pieces(text).last == "stop" }
-    static func isYes(_ text: String) -> Bool {
+    /// `about` is what the question was about, because people repeat it: “yes, tap Submit”.
+    static func isYes(_ text: String, about: String = "") -> Bool {
         let all = pieces(text)
         let yes: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "okay", "ok", "absolutely", "definitely", "correct"]
-        let more: Set<String> = ["please", "go", "ahead", "do", "it", "that", "that's", "fine", "right", "of", "course", "thanks", "thank", "you", "bail", "out", "i", "am", "send", "submit"]
-        guard !all.isEmpty, all.count <= 7 else { return false }
+        let more: Set<String> = ["please", "go", "ahead", "do", "it", "that", "that's", "fine", "right", "of", "course", "thanks", "thank", "you", "bail", "out", "i", "am", "send", "submit",
+                                 "tap", "press", "click", "hit", "post", "turn", "in", "hand", "finish", "the", "button", "can", "could", "may", "to", "just", "already", "said", "told", "again",
+                                 "want", "sounds", "good", "great", "perfect", "oh", "um", "uh", "well", "and", "keep", "going", "continue", "for", "me", "all", "is", "it's", "this", "so"]
+        let named = Set(pieces(about)).subtracting(["no", "not", "don't", "cancel", "stop"])
+        guard !all.isEmpty, all.count <= 12 else { return false }
         let joined = all.joined(separator: " ")
-        if ["go ahead", "do it", "go for it", "send it", "submit it", "confirm", "please do", "of course"].contains(joined) { return true }
-        return all.contains(where: yes.contains) && all.allSatisfy { yes.contains($0) || more.contains($0) }
+        if ["go ahead", "do it", "go for it", "send it", "submit it", "confirm", "please do", "of course", "just do it", "click it", "tap it", "press it", "hit it", "sounds good", "that's right", "keep going", "why not"].contains(joined) { return true }
+        return all.contains(where: yes.contains) && all.allSatisfy { yes.contains($0) || more.contains($0) || named.contains($0) }
     }
     static func isNo(_ text: String) -> Bool {
         let all = pieces(text)

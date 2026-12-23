@@ -19,6 +19,15 @@ func testFinder() async {
     // Two of the same are two. The same one read twice is one.
     same(at("Edit", [spot("Edit", 0.1, 0.1), spot("Edit", 0.1, 0.5)]).count, 2)
     same(at("Edit", [spot("Edit", 0.1, 0.1), spot("Edit", 0.101, 0.101)]).count, 1)
+    // Under a heading: the nearest one, also with a number in front or over several lines.
+    let quiz = [spot("Question 1", 0.1, 0.05), spot("1. What is a cell made of when it", 0.1, 0.1, 0.5), spot("is still young?", 0.1, 0.13), spot("Water", 0.1, 0.2), spot("4. Which one floats?", 0.1, 0.4), spot("Water", 0.1, 0.5), spot("Water", 0.5, 0.5)]
+    func under(_ words: String, _ near: String) -> [Double] { Finder.heading(near, quiz).map { Finder.match(words, under: $0, quiz).map(\.y) } ?? [] }
+    same(under("Water", "What is a cell made of when it is still young?"), [0.2])
+    same(under("Water", "1. What is a cell made of when it is still young?"), [0.2])
+    same(under("Water", "Which one floats?"), [0.5, 0.5])
+    same(under("Water", "Something else entirely"), [])
+    // An answer too long for one line.
+    same(at("It is made of many small things that live", [spot("It is made of many", 0.1, 0.1), spot("small things that live", 0.1, 0.13)]).count, 1)
     // A word in running text isn't a button.
     same(at("page", [spot("You can find this on the next page of the book", 0.1, 0.1, 0.8)]), [])
 }
@@ -53,6 +62,21 @@ func testFinder() async {
     s.runner.heard("connect to the wifi at home for me")
     await idle(s)
     same(names(s), ["scrolled down", "tapped Home"])
+    // The same words under each question: the one under the right heading, and further down if it isn't there yet.
+    s = set([.steps([.find("True", near: "2. Cells divide", commits: false), .find("False", near: "Plants eat meat", below: true, commits: false)]), .steps([.done("")])])
+    let first = [spot("1. Water is wet", 0.1, 0.1, 0.3), spot("True", 0.1, 0.15), spot("False", 0.1, 0.2), spot("2. Cells divide", 0.1, 0.3, 0.3), spot("True", 0.1, 0.35), spot("False", 0.1, 0.4)]
+    s.body.texts = [first, first, first, [spot("2. Cells divide", 0.1, 0.1, 0.3), spot("False", 0.1, 0.2), spot("3. Plants eat meat", 0.1, 0.5, 0.3), spot("True", 0.1, 0.55), spot("False", 0.1, 0.6)]]
+    s.runner.heard("answer these for me")
+    await idle(s)
+    same(names(s), ["tapped True", "scrolled down", "tapped False"])
+    let ys = s.body.acts.compactMap { m -> Double? in if case .tap(_, let y, _, _, _) = m { return (y * 100).rounded() / 100 }; return nil }
+    same(ys, [0.36, 0.61])
+    // At the end of the page it stops looking.
+    s = set([.steps([.find("False", near: "Nowhere at all", below: true, commits: false)]), .steps([.done("")])])
+    s.body.texts = [first]
+    s.runner.heard("answer these for me")
+    await idle(s)
+    same(names(s), ["scrolled down"])
     // Never there: the rest isn't done, and Claude looks.
     s = set([.steps([.find("Nowhere", commits: false), type("x")]), .steps([.done("")])])
     s.runner.heard("tap that thing over there quickly")
@@ -133,7 +157,7 @@ func testFinder() async {
     s = set([.steps([.plan("Goal: x\nSteps: y"), type("a")]), .steps([type("b")]), .steps([.done("")])])
     s.runner.heard("why don't you write me a page about plants")
     await idle(s)
-    same(s.script.news.map(\.hard), [true, true, true])
+    same(s.script.news.map(\.hard), [true, false, false])
 
     // The screen that comes in by itself: Claude is asked when it has come to rest, and not later.
     s = set([.steps([.open(app: "Notes")]), .steps([.done("")])])

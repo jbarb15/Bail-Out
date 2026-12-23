@@ -20,14 +20,18 @@ func testMapping() {
 func testWords() {
     for s in ["stop", "Stop!", "Okay, STOP", "stop stop stop", "no wait stop", "Stop it.", "never mind", "Cancel that", "bail out stop"] { expect(Words.isStop(s), s) }
     for s in ["stop the timer", "nonstop", "", "don't let it stop working on my essay", "bus stop", "write stop signs are red"] { expect(!Words.isStop(s), s) }
-    for s in ["yes", "Yeah.", "yes, go ahead", "do it", "Sure", "yes please", "go ahead", "okay do it"] { expect(Words.isYes(s), s) }
-    for s in ["yes but don't send it", "no", "yesterday", "wait yes no", "", "go", "please", "you do it that", "yes change the title first"] { expect(!Words.isYes(s), s) }
+    for s in ["yes", "Yeah.", "yes, go ahead", "do it", "Sure", "yes please", "go ahead", "okay do it", "yes you can press it", "yeah just submit it already", "I said yes", "sounds good"] { expect(Words.isYes(s), s) }
+    for s in ["yes but don't send it", "no", "yesterday", "wait yes no", "", "go", "please", "you do it that", "yes change the title first", "yes the other one"] { expect(!Words.isYes(s), s) }
     for s in ["no", "No, don't", "nope", "stop", "don't send it"] { expect(Words.isNo(s), s) }
     expect(!Words.isNo("yes"))
     expect(Words.isGoodbye("Stop listening.") && !Words.isGoodbye("stop"))
 }
 
 func testRules() {
+    // What the owner said outright needs no question, except for money and accounts.
+    for (what, words) in [("Send", "send him a message that I'm late"), ("send “hi”", "text mom hi"), ("Submit", "turn it in"), ("Turn in", "submit my homework"), ("Delete", "delete this page")] { expect(Rules.ordered(what, in: words), what + words) }
+    for (what, words) in [("Send", "open my email"), ("Send", "read me that text"), ("Send", "write him that I'm late"), ("Send", "don't send it yet"), ("Submit", "get it ready"), ("Buy now", "buy this"), ("Pay", "pay for it"), ("Delete all", "delete all of it"), ("Next", "send it"),
+                          ("Delete", "send it"), ("Submit order", "submit this"), ("Turn in", "send it"), ("Send", "should I send it")] { expect(!Rules.ordered(what, in: words), what + words) }
     func tap(_ what: String, _ commits: Bool = false) -> Rules.Verdict { Rules.judge(.tap(x: 0.5, y: 0.5, times: 1, what: what, commits: commits)) }
     func press(_ keys: String, _ why: String = "", _ commits: Bool = false) -> Rules.Verdict { Rules.judge(.press(Chord(keys)!, times: 1, why: why, commits: commits)) }
     func type(_ text: String, _ into: String, enter: Bool = false, _ commits: Bool = false) -> Rules.Verdict { Rules.judge(.type(text: text, into: into, enter: enter, commits: commits)) }
@@ -71,6 +75,9 @@ func testPurse() {
     var p = Purse(limit: 0.50, spent: 0, day: "2026-12-22")
     p.charge(Usage(output: 45_000), model: "claude-sonnet-5-6", day: "2026-12-22")
     expect(abs(p.spent - 0.45) < 1e-9)
+    // What Anthropic still has ready costs a small part, so a long conversation doesn't end the day early.
+    let nearly = Purse(limit: 0.5, spent: 0.4, day: "d")
+    expect(!nearly.allows(inputTokens: 60_000, model: Level.smart.model, day: "d") && nearly.allows(inputTokens: 60_000, kept: 58_000, model: Level.smart.model, day: "d"))
     // allows() adds a long answer to the input: 0.0275 + 0.025 don't fit, 0.0125 + 0.025 do.
     expect(p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-22"))
     expect(!p.allows(inputTokens: 5000, model: "claude-opus-5-6", day: "2026-12-22"))
@@ -149,8 +156,8 @@ func testCutter() {
     // Music never gets quiet.
     _ = c.update("scroll down", at: 20)
     cuts = until(20, 23) { _ in 0 }
-    same(cuts.map(\.1), [.sure("scroll down")])
-    expect(cuts[0].0 > 21.4, "\(cuts[0].0)")
+    same(cuts.map(\.1), [.maybe("scroll down"), .sure("scroll down")])
+    expect(cuts[0].0 < 20.7 && cuts[1].0 > 21.4, "\(cuts)")
     // Stop is obeyed at once, once, and isn't a request afterwards.
     same(c.update("Stop", at: 30), .stop)
     expect(c.update("Stop.", at: 30.2) == nil)

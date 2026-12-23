@@ -13,7 +13,7 @@ enum Level: String, CaseIterable {
     }
     var name: String {
         switch self {
-        case .fast: return "Fast"
+        case .fast: return "Cheapest"
         case .smart: return "Smart"
         case .smartest: return "Smartest"
         }

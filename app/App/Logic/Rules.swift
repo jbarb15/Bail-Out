@@ -33,7 +33,7 @@ enum Rules {
                 }
             }
             return commits || risky(what) ? .confirm(what) : .go
-        case .find(let words, let commits): return judge(.tap(x: 0, y: 0, times: 1, what: words, commits: commits))
+        case .find(let words, _, _, let commits): return judge(.tap(x: 0, y: 0, times: 1, what: words, commits: commits))
         case .type(let text, let into, let enter, let commits):
             let field = Words.pieces(into)
             if !Set(field).isDisjoint(with: ["password", "passcode", "passwort", "pin", "passphrase", "otp"]) || Words.plain(into).contains("security code") { return .refuse("password") }
@@ -49,6 +49,24 @@ enum Rules {
             return long || !Set(Words.pieces(fact)).isDisjoint(with: ["password", "passwords", "passcode", "pin", "cvv", "cvc", "code", "ssn", "login", "iban"]) ? .refuse("password") : .go
         default: return .go
         }
+    }
+
+    /// Said outright by the owner in this very request, such as “send it” or
+    /// “submit this”. Asking again would only repeat them. Money and accounts
+    /// are always asked about.
+    static func ordered(_ what: String, in words: String) -> Bool {
+        let all = Words.pieces(words), said = Set(all), name = Words.pieces(what)
+        guard said.isDisjoint(with: ["don't", "not", "never", "no", "before", "until", "without", "unless", "draft", "later", "wait", "if", "but", "stop", "nothing", "should"]) else { return false }
+        guard Set(name).isDisjoint(with: ["buy", "purchase", "pay", "checkout", "subscribe", "unsubscribe", "donate", "transfer", "order", "sign", "log", "erase", "empty", "uninstall", "leave", "history", "reset", "all"]) else { return false }
+        let groups: [Set<String>] = [["send"], ["submit", "resubmit"], ["post", "publish"], ["delete", "trash", "remove", "discard"]]
+        let line = " " + all.joined(separator: " ") + " ", label = " " + name.prefix(5).joined(separator: " ") + " "
+        // Handing something in has several names.
+        let handing = ["submit", "turn in", "turn it in", "turn this in", "hand in", "hand it in", "hand this in"]
+        if [" submit ", " turn in ", " hand in "].contains(where: label.contains) { return handing.contains { line.contains(" \($0) ") } }
+        // “Text mom” is an order. “Open my email” isn't.
+        let verb = all.first { !["please", "can", "could", "would", "you", "hey", "just", "okay", "ok", "now", "go", "bail", "out"].contains($0) } ?? ""
+        if name.prefix(4).contains("send"), ["text", "message", "email", "reply"].contains(verb) { return true }
+        return groups.contains { !$0.isDisjoint(with: name.prefix(4)) && !$0.isDisjoint(with: said) }
     }
 
     /// Judged by the name of a button. In a long label, such as a headline,

@@ -6,7 +6,9 @@ enum Heading: String, Equatable { case down, up, left, right }
 enum Move: Equatable {
     case tap(x: Double, y: Double, times: Int, what: String, commits: Bool)
     /// A tap on whatever has these words on it, once it is on the screen.
-    case find(String, commits: Bool)
+    /// `near` stands just above it, to tell it from others with the same words.
+    /// `below`: it may be further down the page.
+    case find(String, near: String = "", below: Bool = false, commits: Bool)
     case hold(x: Double, y: Double, what: String)
     case drag(x1: Double, y1: Double, x2: Double, y2: Double, what: String)
     case scroll(Heading, share: Double, x: Double, y: Double)
@@ -31,7 +33,7 @@ enum Move: Equatable {
     var told: String {
         switch self {
         case .tap(_, _, let n, let what, _): return n > 1 ? "tapped \(what) \(n) times" : "tapped \(what)"
-        case .find(let words, _): return "tapped \(words)"
+        case .find(let words, let near, _, _): return "tapped \(words)\(near.isEmpty ? "" : " under \(near)")"
         case .hold(_, _, let what): return "held \(what)"
         case .drag(_, _, _, _, let what): return "dragged \(what)"
         case .scroll(let way, _, _, _): return "scrolled \(way.rawValue)"
@@ -73,7 +75,7 @@ enum Move: Equatable {
         switch self {
         case .open, .scroll, .look, .zoom, .plan: return true
         case .press(let chord, let times, _, let commits): return !commits && times == 1 && ["home", "cmd+l", "cmd+t", "cmd+f"].contains(chord.name)
-        case .find(let words, let commits): return Move.tap(x: 0, y: 0, times: 1, what: words, commits: commits).mild
+        case .find(let words, _, _, let commits): return Move.tap(x: 0, y: 0, times: 1, what: words, commits: commits).mild
         case .tap(_, _, let times, let what, let commits):
             return !commits && times == 1 && Rules.judge(self) == .go && Self.lasting.isDisjoint(with: Words.pieces(what))
         default: return false
@@ -180,7 +182,7 @@ enum Tools {
             guard let p = place("x", "y") else { return no(off) }
             guard !text("target").isEmpty else { return no("Say in target what you are tapping.") }
             return .success(.tap(x: p.0, y: p.1, times: min(max(Int(number("times") ?? 1), 1), 3), what: text("target"), commits: commits()))
-        case "tap_text": return text("words", 80).isEmpty ? no("Give the words on it.") : .success(.find(text("words", 80), commits: commits()))
+        case "tap_text": return text("words", 80).isEmpty ? no("Give the words on it.") : .success(.find(text("words", 200), near: text("under", 200), below: input["further_down"] as? Bool ?? false, commits: commits()))
         case "hold":
             guard let p = place("x", "y") else { return no(off) }
             return .success(.hold(x: p.0, y: p.1, what: text("target")))
@@ -242,8 +244,8 @@ enum Tools {
             tool("tap", "Tap the center of one thing on the newest picture.",
                  [("target", words("what it is, by the words on it")), ("x", x), ("y", y), ("times", whole("2 for a double tap, 3 to select a paragraph")), ("commits", commits)],
                  ["target", "x", "y", "commits"]),
-            tool("tap_text", "Tap the thing with these words on it: a button, a tab, a row of a list. Bail-Out finds it by itself and waits until it is there, so this also works for pages that open only through your earlier steps. Give several in one answer to go through several pages at once. Not for icons without words, or when the same words are there twice.",
-                 [("words", words("the words exactly as they stand on it, such as Wi-Fi or New Document")), ("commits", commits)], ["words", "commits"]),
+            tool("tap_text", "Tap the thing with these words on it: a button, a tab, a row of a list. Bail-Out finds it by itself and waits until it is there, so this also works for pages that open only through your earlier steps, and for things further down that aren't on the picture. Give as many as you can in one answer. Not for icons without words.",
+                 [("words", words("the words exactly as they stand on it, such as Wi-Fi or New Document")), ("under", words("needed when the same words are on the screen more than once: the words of the heading, question or row just above the right one, exactly as they stand there")), ("further_down", ["type": "boolean", "description": "true if it may be further down on this page. Bail-Out then scrolls until it finds it"]), ("commits", commits)], ["words", "commits"]),
             tool("type", "Type into the field that has the cursor. Tap the field first if it doesn't have it.",
                  [("field", words("which field, by its label")), ("commits", commits), ("enter", ["type": "boolean", "description": "press Return afterwards"]),
                   ("text", words("exactly what to type, with line breaks where they belong"))], ["field", "commits", "text"]),
@@ -264,7 +266,7 @@ enum Tools {
             tool("look", "Wait for something that is still loading, then get a new picture.", [("seconds", ["type": "number", "description": "0.3 to 5"])], ["seconds"]),
             tool("remember", "Keep something the owner told you, for all later days. The owner can see and delete these in Settings.", [("fact", words("one short sentence, such as: They like short answers."))], ["fact"]),
             tool("ask", "Ask the owner something only they can decide. They answer by voice. Never use it to get permission for a step: commits does that.", [("question", words("one short question, with your suggestion in it"))], ["question"]),
-            tool("done", "The request is finished, or can't be done. This is said out loud.", [("say", words("what a friend would say now: the result in a short sentence, or the full answer to their question. Empty if there is nothing worth saying"))], ["say"]),
+            tool("done", "The request is finished, or can't be done. This is said out loud.", [("say", words("the answer, if they asked a question. After a job on the screen: empty, or at most six words"))], ["say"]),
             tool("ignore", "The words weren't meant for you: a conversation in the room, a video, half a thought.", [], []),
             tool("listen", "Only while the owner is still talking: you need more of the sentence before you can do anything useful.", [], []),
         ] + web).text

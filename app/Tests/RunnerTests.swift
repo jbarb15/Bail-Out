@@ -63,7 +63,7 @@ import Foundation
 }
 /// Follows a script. Each answer is a list of steps, after a wait.
 @MainActor final class Script {
-    enum Line { case steps([Move]), after(Double, [Move]), refused, fault(BrainFault), partly([Move], BrainFault), turned([Move]), parts([(Move, Bool)]) }
+    enum Line { case steps([Move]), after(Double, [Move]), refused, fault(BrainFault), partly([Move], BrainFault), turned([Move]), parts([(Move, Bool)]), plain(String) }
     var lines: [Line], news = [News](), brains = 0, cancelled = 0
     init(_ lines: [Line]) { self.lines = lines }
     func make() -> Brain { brains += 1; return FakeBrain(self) }
@@ -83,6 +83,9 @@ final class FakeBrain: Brain {
         case .fault(let f): end = f
         case .partly(let s, let f): steps = s; end = f
         case .turned(let s): steps = s; turned = true
+        case .plain(let words):
+            step(Call(id: "", name: "done", move: .success(.done(words))))
+            return Reply(usage: Usage(input: 100, output: 10), model: Level.fast.model)
         case .parts(let all):
             // Parts of one step, a little apart.
             for (move, more) in all {
@@ -176,7 +179,7 @@ final class FakeBrain: Brain {
 
     // Sending waits for a yes.
     s = set([.steps([tap("Send")]), .steps([.done("Sent.")])])
-    s.runner.heard("send my email to the teacher")
+    s.runner.heard("get my email to the teacher ready")
     await asking(s)
     same(s.body.acts, [])
     s.runner.heard("Yes, go ahead")
@@ -185,7 +188,7 @@ final class FakeBrain: Brain {
     // Anything else isn't a yes, and Claude hears what was said.
     for answer in ["no", "yes but don't send it"] {
         s = set([.steps([tap("Send"), tap("Other")]), .steps([.done("Okay.")])])
-        s.runner.heard("send my email to the teacher")
+        s.runner.heard("get my email to the teacher ready")
         await asking(s)
         s.runner.heard(answer)
         await idle(s)
@@ -195,18 +198,81 @@ final class FakeBrain: Brain {
     }
     // Nor is silence, nor stop.
     s = set([.steps([tap("Send")])])
-    s.runner.heard("send my email to the teacher")
+    s.runner.heard("get my email to the teacher ready")
     await asking(s)
     await idle(s)
     same(s.body.acts, [])
     s = set([.steps([tap("Send")])])
-    s.runner.heard("send my email to the teacher")
+    s.runner.heard("get my email to the teacher ready")
     await asking(s)
     s.runner.heard("stop")
     same(s.runner.state, .idle)
     try await Task.sleep(for: .seconds(0.05))
     same(s.body.acts, [])
     same(s.script.news.count, 1)
+
+    // They said it outright: asking would only repeat them. Once, and not when they take it back.
+    s = set([.steps([tap("Send"), tap("Send")]), .steps([.done("")])])
+    s.runner.heard("send my email to the teacher")
+    await asking(s)
+    same(s.body.acts, [tap("Send")])
+    s.runner.heard("no")
+    await idle(s)
+    same(s.body.acts, [tap("Send")])
+    s = set([.steps([tap("Send")]), .steps([.done("")])])
+    s.runner.heard("write an email but don't send it")
+    await asking(s)
+    s.runner.stop()
+    // A yes holds until it is done, even if the screen changes meanwhile.
+    for texts in [[Spot(text: "Send", x: 0.45, y: 0.55, width: 0.1, height: 0.02)], []] {
+        s = set([.steps([tap("Send")])] + (texts.isEmpty ? [.steps([tap("Send")])] : []) + [.steps([.done("")])])
+        s.body.grays = [200, 90]
+        s.body.texts = [texts]
+        s.runner.glance = 60
+        s.runner.heard("get my email to the teacher ready")
+        await asking(s)
+        s.runner.heard("yes you can press the send button")
+        await idle(s)
+        same(s.body.acts.count, 1)
+        same(s.speaker.said.count, 1)
+        same(s.script.news.count, texts.isEmpty ? 3 : 2)
+    }
+    // A yes while the question is still being said counts once it was clear.
+    for early in [true, false] {
+        s = set([.steps([tap("Send")]), .steps([.done("")])])
+        s.runner.grasp = 0
+        s.speaker.long = early ? 0.1 : 5
+        s.runner.heard("get my email to the teacher ready")
+        for _ in 0..<400 where s.speaker.said.isEmpty { try? await Task.sleep(for: .milliseconds(2)) }
+        s.speaker.long = 0
+        if early { s.runner.heard("yes") } else { s.speaker.hush(); await asking(s); s.runner.heard("yes") }
+        await idle(s)
+        same(s.body.acts, [tap("Send")])
+    }
+    // The last step and the end in one answer. If nothing happened, Claude hears of it.
+    s = set([.steps([tap("Next"), .done("")])])
+    s.body.grays = [200, 200, 90]
+    s.body.onAct = { [body = s.body] _ in body.grays = [90] }
+    s.runner.heard("go to the next one of these")
+    await idle(s)
+    same(s.script.news.count, 1)
+    s = set([.steps([.open(app: "Notes"), .done("")])])
+    s.body.onAct = { [body = s.body] _ in body.grays = [90] }
+    s.runner.heard("I want to see my notes")
+    await idle(s)
+    same(s.script.news.count, 1)
+    s = set([.steps([tap("Next"), .done("")]), .steps([.done("It doesn't react.")])])
+    s.runner.heard("go to the next one of these")
+    await idle(s)
+    expect(s.script.news.last?.results.last?.text.contains("changed nothing") == true)
+    // An answer in plain words, without a step, is remembered too.
+    s = set([.plain("Paris."), .steps([.done("")])])
+    s.runner.heard("what is the capital of France")
+    await idle(s)
+    s.runner.heard("and how many people live there")
+    await idle(s)
+    same(s.script.brains, 2)
+    expect(s.script.news[1].opening?.contains("<earlier>") == false)
 
     // Passwords are refused.
     s = set([.steps([.type(text: "x", into: "Password", enter: false, commits: false)]), .steps([.done("Please type your password.")])])
@@ -344,14 +410,14 @@ final class FakeBrain: Brain {
     same(s.script.news.count, 0)
     expect(s.speaker.said.first?.contains("limit") == true)
 
-    // Many steps, in several conversations of sixteen pictures.
+    // Many steps, in several conversations of forty pictures.
     s = set((0..<100).map { _ in .steps([type("a")]) })
     s.runner.heard("type some letters for me")
     await idle(s)
     same(s.body.acts.count, Runner.longest)
     same(s.speaker.said.count, 1)
-    same(s.script.brains, 6)
-    expect(s.script.news[16].opening?.contains("Don't repeat") == true)
+    same(s.script.brains, 3)
+    expect(s.script.news[40].opening?.contains("Don't repeat") == true)
 
     // Not meant for Bail-Out: nothing touched, nothing said, not remembered.
     s = set([.steps([.ignore]), .steps([.done("ok")])])

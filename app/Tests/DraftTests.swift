@@ -81,6 +81,16 @@ import Foundation
     await idle(s)
     same(s.body.acts, [type("c")])
 
+    // After a breath it is taken as the whole request, so nothing has to be asked twice.
+    s = set([.steps([type("a")]), .steps([.done("ok")])])
+    s.runner.guess("write a text about plants")
+    await until("asked") { s.script.news.count == 1 }
+    expect(s.script.news[0].opening?.contains("still talking") == false)
+    s.runner.heard("Write a text about plants.")
+    await idle(s)
+    same(s.body.acts, [type("a")])
+    same(s.script.news.map { $0.phrase == nil }, [true, true])
+
     // Listening is a step too: Claude waits for more words.
     s = set([.steps([.listen]), .steps([type("b")]), .steps([.done("ok")])])
     s.runner.speaking("so there is this thing where")
