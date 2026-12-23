@@ -1,0 +1,6 @@
+spike/tap-test/build/
+spike/tap-test/*.a
+spike/tap-test/*.xcodeproj
+spike/tap-test/Info.plist
+target/
+.DS_Store

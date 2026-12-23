@@ -1,0 +1,63 @@
+name: Tap test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['spike/tap-test/**', '.github/workflows/tap-test.yml']
+concurrency:
+  group: tap-test
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: spike/tap-test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            spike/tap-test/build/engine
+          key: engine-${{ hashFiles('spike/tap-test/Engine/**') }}
+          restore-keys: engine-
+      - name: Check the coordinate math
+        run: swiftc App/Mapping.swift Tests/main.swift -o "$RUNNER_TEMP/mapping" && "$RUNNER_TEMP/mapping"
+      - name: Build the engine
+        working-directory: spike/tap-test/Engine/device
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '27.0'
+          CARGO_TARGET_DIR: ${{ github.workspace }}/spike/tap-test/build/engine
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo build --locked --release --target aarch64-apple-ios
+          cp "$CARGO_TARGET_DIR/aarch64-apple-ios/release/libroamrun_device.a" ../../
+      - name: Build the app
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          xcodegen generate
+          xcodebuild -project BailOutTapTest.xcodeproj -scheme BailOut -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/app \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            -quiet build
+      - name: Package
+        run: |
+          mkdir -p build/Payload
+          cp -R build/app/Build/Products/Release-iphoneos/BailOut.app build/Payload/
+          cp LICENSE-MobileDive NOTICE-MobileDive build/Payload/BailOut.app/
+          cp Engine/device/THIRD-PARTY-LICENSES.txt build/Payload/BailOut.app/
+          plutil -p build/Payload/BailOut.app/Info.plist
+          (cd build && zip -qry Bail-Out-tap-test.ipa Payload)
+          ls -la build/Bail-Out-tap-test.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Bail-Out-tap-test
+          path: spike/tap-test/build/Bail-Out-tap-test.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
