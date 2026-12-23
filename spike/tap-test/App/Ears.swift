@@ -216,9 +216,11 @@ final class Ears: @unchecked Sendable {
     }
     func check(_ fits: (String) -> Bool) -> Heard? {
         let (all, loud) = lock.withLock { (texts, loudSince) }
-        return ["newer", "older"].lazy.compactMap { name in
-            all[name].flatMap { fits($0) ? Heard(by: name, text: $0, delay: loud.map { Date().timeIntervalSince($0) }) : nil }
-        }.first
+        for name in ["newer", "older"] {
+            guard let text = all[name], fits(text) else { continue }
+            return Heard(by: name, text: text, delay: loud.map { Date().timeIntervalSince($0) })
+        }
+        return nil
     }
     /// What each engine has, for the report.
     var summary: String {
