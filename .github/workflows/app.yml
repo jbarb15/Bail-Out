@@ -1,4 +1,6 @@
 name: App
+# Minutes on a Mac are scarce in a private repository. The slow jobs only run
+# by hand, or for a commit with [all] in its message.
 on:
   workflow_dispatch:
   push:
@@ -22,6 +24,7 @@ jobs:
 
   # Are the tests any good? They have to notice when something is broken.
   mutations:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[all]')
     strategy:
       matrix:
         part: [0, 1, 2]
@@ -34,6 +37,7 @@ jobs:
   # The app's screens, in a simulated iPad. It can't be paired, so it only shows
   # what the app looks like.
   looks:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[all]')
     runs-on: xcode-27
     timeout-minutes: 25
     steps:
