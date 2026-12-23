@@ -203,7 +203,7 @@ import UIKit
         let system = ProcessInfo.processInfo.operatingSystemVersion
         var installed = false
         for release in FlightAssets.releases(major: system.majorVersion, minor: system.minorVersion) where !installed {
-            installed = try await install(release, &hands)
+            installed = try await put(release, on: &hands)
         }
         guard installed else { throw FlightFault.support("iPadOS refused both images") }
         for wait in [1.0, 3, 5] {
@@ -223,7 +223,7 @@ import UIKit
 
     /// False when iPadOS refused this image. Nothing is left behind then, so
     /// another can be tried.
-    private func install(_ release: FlightAssets.Release, _ hands: inout Hands) async throws -> Bool {
+    private func put(_ release: FlightAssets.Release, on hands: inout Hands) async throws -> Bool {
         status = "Downloading Apple’s developer tools…"
         let folder = try await FlightAssets.prepare(release) { percent in
             Task { @MainActor in
