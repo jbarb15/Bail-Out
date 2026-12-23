@@ -1,0 +1,51 @@
+"""Breaks one thing at a time and expects the tests to notice. Run from app/, on a Mac."""
+import concurrent.futures, os, shutil, subprocess, sys, tempfile
+
+R, U, C, L, W, E = "Runner", "Rules", "Cutter", "Claude", "Words", "Echo"
+BREAKS = [
+    (R, "if let front, front == own { return", "if let front, front == own, false { return"),
+    (R, "if let front, let before = seen.front, front != before { return", "if let front, let before = seen.front, front != before, false { return"),
+    (R, "x: spot.x, y: spot.y) > 34", "x: spot.x, y: spot.y) > 999"),
+    (R, "if !Words.isYes(said) {", "if false {"),
+    (R, "        thinking?.cancel()\n        events?.finish()", "        events?.finish()"),
+    (R, "        body.halt()\n", ""),
+    (R, "guard count <= Self.longest else", "guard true else"),
+    (R, "guard purse.allows(", "guard true || purse.allows("),
+    (R, "                    await gate?.wait()\n                    guard alive() else { return }\n                    if let why = skip", "                    if let why = skip"),
+    (R, "if move.leaps { skip =", "if false { skip ="),
+    (R, "shown.count >= Self.pictures", "shown.count >= 1000"),
+    (U, "|| looksLikeCard(text)", ""),
+    (U, "return commits || risky(what) ? .confirm(what) : .go", "return risky(what) ? .confirm(what) : .go"),
+    (U, "return commits || risky(what) ? .confirm(what) : .go", "return commits ? .confirm(what) : .go"),
+    (C, "&& quiet >= (half ? 1.5 : 0.65)", ""),
+    (C, "return halted ? nil : .stop", "return nil"),
+    (E, 'suffix(3).contains("stop")', 'suffix(3).contains("never")'),
+    ("Purse", "if today != day { day = today; spent = 0 }", "day = today"),
+]
+
+def attempt(job):
+    number, (name, old, new) = job
+    folder = os.path.join(tempfile.mkdtemp(), "app")
+    shutil.copytree(".", folder, ignore=shutil.ignore_patterns("Engine", "build", "*.a"))
+    path = f"{folder}/App/Logic/{name}.swift"
+    text = open(path).read()
+    if text.count(old) != 1:
+        return number, f"{name}: '{old[:50]}' is there {text.count(old)} times", False
+    open(path, "w").write(text.replace(old, new))
+    env = dict(os.environ, TMPDIR=folder, PORT=str(8800 + number))
+    try:
+        run = subprocess.run(["bash", "Tests/run.sh"], cwd=folder, env=env, capture_output=True, text=True, timeout=240)
+    except subprocess.TimeoutExpired:
+        return number, f"{name}: noticed (hung): {new[:60].strip()}", True
+    out = run.stdout + run.stderr
+    if "error:" in out:
+        return number, f"{name}: doesn't compile: {new[:60]}", False
+    first = next((l for l in out.splitlines() if l.startswith("FAILED")), "crashed")
+    ok = run.returncode != 0
+    return number, f"{name}: {'noticed' if ok else 'FAILED, NOT NOTICED'}: {new[:60].strip() or 'line removed'} | {first[:90]}", ok
+
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    results = list(pool.map(attempt, enumerate(BREAKS)))
+for _, line, _ in results: print(line)
+print(f"mutations: {sum(ok for *_, ok in results)} of {len(results)} noticed")
+sys.exit(0 if all(ok for *_, ok in results) else 1)

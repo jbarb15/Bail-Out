@@ -20,6 +20,14 @@ jobs:
       - uses: actions/checkout@v7
       - run: Tests/run.sh
 
+  # Are the tests any good? They have to notice when something is broken.
+  mutations:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 Tests/mutate.py
+
   # The app's screens, in a simulated iPad. It can't be paired, so it only shows
   # what the app looks like.
   looks:
