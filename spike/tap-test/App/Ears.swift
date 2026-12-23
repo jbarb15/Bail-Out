@@ -66,9 +66,13 @@ final class Ears: @unchecked Sendable {
             // Not on the engine's own thread, which mustn't wait for itself.
             DispatchQueue.global().async { self?.audioChanged() }
         }
-        let interrupted = center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] notice in
-            let began = notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
-            self?.note("microphone \(began ? "taken by something else" : "given back")")
+        let interrupted = center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: nil) { [weak self] _ in
+            guard let self, self.lock.withLock({ self.running }) else { return }
+            self.note("something else took the sound")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                self.audioChanged()
+            }
         }
         lock.withLock { notices = [changed, interrupted] }
         note("listening with \(lock.withLock { [feed == nil ? nil : "newer", recognizer == nil ? nil : "older"].compactMap { $0 } }.joined(separator: " and ")) engine")
@@ -192,11 +196,11 @@ final class Ears: @unchecked Sendable {
             guard let self else { return }
             let text = result?.bestTranscription.formattedString
             let current = lock.withLock { () -> Bool in
-                guard round == mine else { return false }
-                if let text, !text.isEmpty { texts["older"] = text }
+                guard self.round == mine else { return false }
+                if let text, !text.isEmpty { self.texts["older"] = text }
                 return true
             }
-            if current, let error { note("older speech engine: \(Self.short(error))") }
+            if current, let error { self.note("older speech engine: \(Self.short(error))") }
         }
         lock.withLock { task = started }
     }
