@@ -37,7 +37,8 @@ enum Move: Equatable {
         switch self {
         case .open, .scroll, .drag, .hold, .look: return true
         case .type(_, _, let enter, _): return enter
-        case .press(let chord, _, _, _): return chord.leaps
+        // Other keys are mostly made for typing next. A tap after one is checked against a new picture.
+        case .press(let chord, _, _, _): return chord.key == "home"
         case .tap, .ask, .done, .ignore: return false
         }
     }

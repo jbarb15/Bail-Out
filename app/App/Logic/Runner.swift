@@ -346,6 +346,8 @@ protocol Speaker: AnyObject {
                         turnedDown(why)
                         continue
                     }
+                    // A field needs a moment to open before it takes keys.
+                    if case .type = move, let last, case .tap = last { await body.rest(0.25) }
                     guard alive() else { return }
                     state = .working(Self.label(move))
                     do { try await body.act(move) } catch let broken as Broken { return await finish(mine, broken.spoken) } catch {
@@ -361,7 +363,7 @@ protocol Speaker: AnyObject {
                     stale = true
                     last = move
                     // The next step may need what this one opened, such as a cursor.
-                    if !move.keypad, !move.leaps { await body.rest(0.12) }
+                    if !move.keypad, !move.leaps { await body.rest(Self.settle(move)) }
                 }
             }
             guard alive() else { return }
@@ -379,7 +381,7 @@ protocol Speaker: AnyObject {
                 news.picture = picture
                 continue
             }
-            if let last, case .look = last {} else if let last { await body.rest(max(0, last.rest - 0.12)) }
+            if let last, case .look = last {} else if let last { await body.rest(max(0, last.rest - Self.settle(last))) }
             guard alive(), let fresh = await look(mine, nil) else { return }
             if last?.aimed != nil, fresh.thumb.share(picture.thumb) < 0.001, let i = results.lastIndex(where: { !$0.failed }) {
                 results[i] = Outcome(id: results[i].id, text: "Done, but nothing on the screen changed.", failed: false)
@@ -472,6 +474,11 @@ protocol Speaker: AnyObject {
 
     // MARK: Words
 
+    /// Seconds before the next step of the same answer.
+    private static func settle(_ move: Move) -> Double {
+        if case .press(let chord, _, _, _) = move, chord.leaps { return 0.4 }
+        return 0.12
+    }
     private static func label(_ move: Move) -> String {
         switch move {
         case .tap, .hold: return "Tapping"
