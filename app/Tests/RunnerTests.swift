@@ -104,6 +104,19 @@ final class FakeBrain: Brain {
     same(s.script.news[1].results.map(\.failed), [false, true])
     same(s.speaker.said, [])
 
+    // Keys that are made for typing next don't cost another question to Claude.
+    let bar = Move.press(Chord("cmd+l")!, times: 1, what: "address bar", commits: false), line = Move.press(Chord("enter")!, times: 1, what: "new line", commits: false)
+    s = set([.steps([bar, type("weather"), line, type("tomorrow")]), .steps([.done("")])])
+    s.runner.heard("look up the weather tomorrow")
+    await idle(s)
+    same(s.body.acts, [bar, type("weather"), line, type("tomorrow")])
+    // But nothing is aimed at a page that has gone.
+    let home = Move.press(Chord("home")!, times: 1, what: "Home Screen", commits: false)
+    s = set([.steps([home, type("lost")]), .steps([.done("")])])
+    s.runner.heard("leave this and write")
+    await idle(s)
+    same(s.body.acts, [home])
+
     // Sending waits for a yes.
     s = set([.steps([tap("Send")]), .steps([.done("Sent.")])])
     s.runner.heard("send my email to the teacher")
