@@ -2,7 +2,12 @@ import Foundation
 
 struct Usage: Equatable {
     var input = 0, cacheWrite = 0, cacheRead = 0, output = 0
+    /// Looking something up on the web costs a cent each time.
+    var searches = 0
     var prompt: Int { input + cacheWrite + cacheRead }
+    static func + (a: Usage, b: Usage) -> Usage {
+        Usage(input: a.input + b.input, cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead, output: a.output + b.output, searches: a.searches + b.searches)
+    }
 }
 
 /// What Claude has cost today, by Anthropic's prices of December 2026. An
@@ -27,7 +32,7 @@ struct Purse: Equatable {
     }
     static func cost(_ u: Usage, model: String) -> Double {
         let r = rate(model, prompt: u.prompt)
-        return (Double(u.input) * r.input + Double(u.cacheWrite) * r.write + Double(u.cacheRead) * r.read + Double(u.output) * r.output) / 1_000_000
+        return (Double(u.input) * r.input + Double(u.cacheWrite) * r.write + Double(u.cacheRead) * r.read + Double(u.output) * r.output) / 1_000_000 + Double(u.searches) * 0.01
     }
     mutating func turn(to today: String) { if today != day { day = today; spent = 0 } }
     mutating func charge(_ u: Usage, model: String, day today: String) {

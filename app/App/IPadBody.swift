@@ -107,7 +107,7 @@ import UIKit
             answer = chord.key == "home" ? await hands.home(hold: hold) : await hands.chord(chord.name, times: times, hold: hold)
         case .open(let app):
             answer = try await open(app, hold)
-        case .look, .zoom, .read, .say, .plan, .remember, .ask, .done, .ignore: return
+        case .look, .zoom, .read, .say, .plan, .remember, .ask, .done, .ignore, .listen: return
         }
         guard !answer.ok else {
             onNote?("done in \(Int(Date().timeIntervalSince(began) * 1000)) ms")

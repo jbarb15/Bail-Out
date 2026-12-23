@@ -71,7 +71,7 @@ func testClaude() async throws {
     same((first["output_config"] as? [String: String])?["effort"], "low")
     same((first["cache_control"] as? [String: String])?["type"], "ephemeral")
     expect(first["temperature"] == nil && first["tool_choice"] == nil && first["fallbacks"] == nil && post.betas[0] == nil)
-    same((first["tools"] as? [Any])?.count, 16)
+    same((first["tools"] as? [Any])?.count, 18)
     let one = first["messages"] as! [[String: Any]], two = second["messages"] as! [[String: Any]]
     same(one.count, 1)
     same(two.map { $0["role"] as! String }, ["user", "assistant", "user"])

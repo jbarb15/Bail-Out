@@ -84,7 +84,21 @@ protocol Speaker: AnyObject {
     private var extra = [String]()
 
     // While the owner is still talking.
-    private var started: (words: String, gate: Gate)?
+    private var started: Gate?
+    /// The words Claude has been asked about.
+    private var asked = ""
+    /// The sentence as it is now, if it went on since. `paused` when they took
+    /// a breath, `whole` when they are done.
+    private var phrase: (text: String, paused: Bool, whole: Bool)?
+    /// Questions to Claude during one sentence.
+    static let drafts = 4
+    /// The last words weren't meant for Bail-Out. A television shouldn't make it begin early again and again.
+    private var chatter = false
+    /// Done at the first pause, before the sentence was surely over.
+    private var quick = ""
+    /// Has Claude's instructions read ahead of time. They are forgotten after five minutes.
+    var warmth: (() async -> Usage?)?
+    private var warmedAt = Date.distantPast
     private var ahead: String?
     private var prepared: Task<Picture?, Never>?
     private var preparedAt = Date()
@@ -126,12 +140,12 @@ protocol Speaker: AnyObject {
             }
             return
         }
-        if let begun = started {
-            if Words.plain(begun.words) == Words.plain(words) { return }
-            let opened = ahead
-            drop()
-            ahead = opened
+        if let gate = started {
+            phrase = Words.plain(asked) == Words.plain(words) ? nil : (words, false, false)
+            if ripe { gate.nudge() }
+            return
         }
+        warm()
         if let app = Instant.ahead(words), ahead != app {
             ahead = app
             prepared?.cancel()
@@ -147,29 +161,69 @@ protocol Speaker: AnyObject {
             preparedAt = Date()
             prepared = Task { [body] in try? await body.picture() }
         }
+        // Enough to begin with. Only harmless steps happen before the end.
+        if !chatter, Instant.move(words) == nil, Self.worth(words, after: "") { draft(words) }
+    }
+    private func draft(_ words: String, noted: Bool = false) {
+        let gate = Gate()
+        started = gate
+        begin(words, gate: gate, noted: noted)
+    }
+    /// Whether so much was added that Claude may see further now.
+    private static func worth(_ words: String, after last: String) -> Bool {
+        let all = Words.pieces(words)
+        return all.count >= Words.pieces(last).count + 5 && !Cutter.unfinished(all.joined(separator: " "))
+    }
+    private var ripe: Bool { phrase.map { $0.whole || $0.paused || Self.worth($0.text, after: asked) } ?? false }
+    /// Costs nothing extra: whatever is asked next finds it done.
+    func warm() {
+        guard let warmth, Date().timeIntervalSince(warmedAt) > 240, purse.allows(inputTokens: 6000, model: model, day: today()) else { return }
+        warmedAt = Date()
+        Task { if let used = await warmth() { charge(used, model) } }
     }
     /// It was nothing, or it is over.
     func listened() {
+        if started != nil { drop() }
+        release()
+    }
+    private func release() {
         ear?.open()
         ear = nil
     }
-    /// The request is probably over. Claude begins, but nothing is done yet.
+    /// The request is probably over.
     func guess(_ words: String) {
-        guard state == .idle, started == nil, Instant.move(words) == nil else { return }
-        let gate = Gate()
-        started = (words, gate)
-        begin(words, gate: gate)
+        if let gate = started {
+            guard Words.plain(asked) != Words.plain(words) else { return }
+            phrase = (words, true, false)
+            gate.nudge()
+            events?.yield(.phrase)
+            return
+        }
+        guard state == .idle else { return }
+        guard let move = Instant.move(words) else { return draft(words) }
+        switch move {
+        case .open, .scroll:
+            quick = Words.plain(words)
+            instant(move, words)
+        default: break
+        }
     }
     /// A finished request.
     func heard(_ words: String) {
         if Words.isStop(words) { return stop() }
         defer { listened() }
         if case .asking = state { return answer(words) }
-        if let begun = started {
+        let done = quick
+        quick = ""
+        if let gate = started {
             started = nil
-            if Words.plain(begun.words) == Words.plain(words) { return begun.gate.open() }
-            drop()
+            let same = Words.plain(asked) == Words.plain(words)
+            phrase = same ? nil : (words, true, true)
+            gate.open()
+            if !same { events?.yield(.phrase) }
+            return
         }
+        if done == Words.plain(words) { return }
         // It was only still talking. The next request doesn't have to wait for that.
         if closing { drop() }
         guard state == .idle else {
@@ -197,8 +251,10 @@ protocol Speaker: AnyObject {
     }
     private func drop() {
         turn += 1
-        started?.gate.shut()
+        started?.shut()
         started = nil
+        phrase = nil
+        quick = ""
         closing = false
         posing = false
         ahead = nil
@@ -211,7 +267,7 @@ protocol Speaker: AnyObject {
         events = nil
         job = nil
         extra = []
-        listened()
+        release()
         answer(nil)
         onPlan?(nil)
         state = .idle
@@ -233,19 +289,22 @@ protocol Speaker: AnyObject {
                 diary.append("You \(move.told).")
                 onNote?("done without Claude")
                 state = .idle
+                // They went on talking meanwhile.
+                if !extra.isEmpty { begin(extra.joined(separator: " "), gate: nil) }
             } catch let broken as Broken { await finish(mine, broken.spoken)
             } catch {
                 // A name that isn't an app, for example. Claude can find out what was meant.
                 guard turn == mine else { return }
                 state = .idle
-                begin(words, gate: nil, noted: true)
+                if !extra.isEmpty { begin(extra.joined(separator: " "), gate: nil, noted: true) }
+                else if quick.isEmpty { begin(words, gate: nil, noted: true) } else { draft(words, noted: true) }
             }
         }
     }
 
     // MARK: With Claude
 
-    private enum Event { case call(Call), end(Reply), fail(Error), changed(Picture), interrupted }
+    private enum Event { case call(Call), end(Reply), fail(Error), changed(Picture), interrupted, phrase }
 
     private func begin(_ words: String, gate: Gate?, noted: Bool = false) {
         turn += 1
@@ -253,15 +312,24 @@ protocol Speaker: AnyObject {
         let ready = Date().timeIntervalSince(preparedAt) < fresh ? prepared : nil
         prepared = nil
         extra = []
-        listened()
+        phrase = nil
+        asked = words
+        warmedAt = Date()
+        release()
         state = .working("Thinking")
         job = Task { await run(words, mine, gate: gate, ready: ready, noted: noted) }
     }
 
     private func run(_ request: String, _ mine: Int, gate: Gate?, ready: Task<Picture?, Never>?, noted: Bool) async {
         let earlier = Self.short(diary)
-        var words = request, steps = [String](), count = 0, restarts = 0, wrote = noted
+        var words = request, steps = [String](), count = 0, restarts = 0, wrote = noted, entry: Int?
         func alive() -> Bool { turn == mine }
+        func record() {
+            if !wrote { entry = diary.count; diary.append("The owner said: \(words)"); wrote = true } else if let entry { diary[entry] = "The owner said: \(words)" }
+        }
+        func untilOver() async { while alive(), let gate, !gate.isOpen { await gate.wait() } }
+        /// Whether Claude was last told that the sentence goes on, and how often.
+        var midway = false, drafts = 0
         func note(_ line: String) { steps.append(line); diary.append("You \(line).") }
 
         guard var picture = await look(mine, ready) else { return }
@@ -274,15 +342,33 @@ protocol Speaker: AnyObject {
             owed = saved.results
         }
         func opening() -> String {
-            if let before { return Prompt.again(words, since: before, screen: picture) }
-            return Prompt.opening(words, before: earlier, steps: steps, plan: plan, facts: facts(), day: Self.day, screen: picture)
+            if let before { return Prompt.again(words, talking: midway, since: before, screen: picture) }
+            return Prompt.opening(words, talking: midway, before: earlier, steps: steps, plan: plan, facts: facts(), day: Self.day, screen: picture)
         }
-        var news = News(opening: opening(), results: owed, picture: picture)
+        var news = News(opening: "", results: owed, picture: picture)
 
         while alive() {
+            if drafts >= Self.drafts { await untilOver() }
+            guard alive() else { return }
+            let talking = gate?.isOpen == false
+            if talking { drafts += 1 }
+            let next = phrase
+            phrase = nil
+            if let next {
+                words = next.text
+                asked = words
+                if wrote { record() }
+            }
+            if news.opening != nil {
+                midway = talking
+                news.opening = opening()
+            } else {
+                news.phrase = next != nil ? Prompt.phrase(words, talking: talking) : midway && !talking ? Prompt.finished : nil
+                midway = talking
+            }
             let size = Claude.estimate(pictures: shown, words: words.count + read + 60 * steps.count + earlier.reduce(0) { $0 + $1.count })
             guard purse.allows(inputTokens: size, model: model, day: today()) else {
-                await gate?.wait()
+                await untilOver()
                 return await finish(mine, "That's today's spending limit. You can raise it in Settings.")
             }
             state = .working("Thinking")
@@ -299,7 +385,7 @@ protocol Speaker: AnyObject {
                     if reply.turned { saved = nil }
                     return reply.turned ? nil : reply
                 } catch {
-                    charge(Usage(cacheWrite: size), model)
+                    charge(mind.usage.map { $0 + Usage(output: 200) } ?? Usage(cacheWrite: size), model)
                     feed.yield(.fail(error))
                     return nil
                 }
@@ -313,7 +399,9 @@ protocol Speaker: AnyObject {
             defer { peek.cancel(); think.cancel() }
 
             /// The newest look at the screen, for a check before a tap.
-            var newest = picture, stale = false
+            var newest = picture, stale = false, seen = picture
+            /// An app was just opened, or a shortcut was pressed in it. Claude has seen neither.
+            var opened = false, launched: Thumb?
             var results = [Outcome](), given = 0, skip: String?, last: Move?, again = false, over: Reply?
 
             events: for await event in stream {
@@ -323,6 +411,10 @@ protocol Speaker: AnyObject {
                     if given == 0, let gate, !gate.isOpen { continue }
                     if given == 0 { again = true; break events }
                     skip = skip ?? "Not done. The owner just said something new. Read it first."
+
+                case .phrase:
+                    guard phrase != nil else { continue }
+                    if given == 0 { again = true; break events }
 
                 case .changed(let now):
                     newest = stale ? newest : now
@@ -339,7 +431,7 @@ protocol Speaker: AnyObject {
                     let fault = error as? BrainFault ?? .muddled("\(type(of: error))")
                     onNote?("Claude: \(fault)")
                     if case .muddled = fault, restarts < 3 {} else if given > 0, fault == .offline || fault == .busy, restarts < 3 {} else {
-                        await gate?.wait()
+                        await untilOver()
                         return await finish(mine, fault.spoken)
                     }
                     // Begin a new conversation where this one broke off.
@@ -355,10 +447,19 @@ protocol Speaker: AnyObject {
 
                 case .call(let call):
                     given += 1
-                    await gate?.wait()
+                    if let gate, !gate.isOpen {
+                        let mild = (try? call.move.get())?.mild == true
+                        while alive(), !gate.isOpen, !mild, !ripe || drafts >= Self.drafts { stale = true; await gate.wait() }
+                        guard alive() else { return }
+                    }
+                    if let phrase, ripe, phrase.whole || (try? call.move.get())?.mild != true {
+                        skip = skip ?? "Not done. The owner had not finished the sentence. Read how it goes on first."
+                    }
                     await ear?.wait()
                     guard alive() else { return }
                     if !extra.isEmpty { skip = skip ?? "Not done. The owner just said something new. Read it first." }
+                    if opened, (try? call.move.get())?.launches != true { skip = skip ?? Self.unseen }
+                    if launched != nil { if case .success(.type) = call.move {} else { skip = skip ?? Self.unseen } }
                     if let why = skip { results.append(Outcome(id: call.id, text: why, failed: true)); continue }
                     count += 1
                     guard count <= Self.longest else { return await finish(mine, "This is taking too many steps, so I stopped.") }
@@ -373,10 +474,11 @@ protocol Speaker: AnyObject {
                     case .success(let m): move = m
                     }
                     onNote?("step: \(call.name)")
+                    if move != .ignore { chatter = false }
 
                     switch move {
                     case .done(let line):
-                        if !wrote { diary.append("The owner said: \(words)"); wrote = true }
+                        record()
                         // It finished what it was told. New words are a new request.
                         await keep(mind, shown, results, think, call.id, saying: line, mine)
                         guard alive() else { return }
@@ -386,6 +488,7 @@ protocol Speaker: AnyObject {
                         return
                     case .ignore:
                         onNote?("not meant for Bail-Out")
+                        chatter = true
                         if steps.isEmpty {
                             await keep(mind, shown, results, think, call.id, saying: "", mine)
                             return await finish(mine, "")
@@ -423,6 +526,9 @@ protocol Speaker: AnyObject {
                         results.append(Outcome(id: call.id, text: "This is that part, enlarged. Count places for taps on the whole picture, not on this one.", failed: false, closer: jpeg))
                         skip = "Not done yet. Look at the enlarged part first."
                         continue
+                    case .listen:
+                        results.append(Outcome(id: call.id, text: "The owner has finished. That was all.", failed: false))
+                        continue
                     case .look(let seconds):
                         await body.rest(seconds)
                         results.append(Outcome(id: call.id, text: "Waited.", failed: false))
@@ -431,7 +537,7 @@ protocol Speaker: AnyObject {
                         continue
                     default: break
                     }
-                    if !wrote { diary.append("The owner said: \(words)"); wrote = true }
+                    record()
 
                     switch Rules.judge(move) {
                     case .go: break
@@ -451,7 +557,18 @@ protocol Speaker: AnyObject {
                         }
                         stale = true
                     }
-                    if let why = await unsafe(move, seen: picture, newest: &newest, stale: stale, after: last) {
+                    if opened || launched != nil {
+                        guard let now = await look(mine, nil, after: last, was: launched ?? picture.thumb) else { return }
+                        // The shortcut has to have opened something, or the text would land in the old place.
+                        if let launched, now.thumb.share(launched) < 0.002 { turnedDown("Not done. The shortcut changed nothing. Look at the new picture first."); continue }
+                        launched = opened ? now.thumb : nil
+                        opened = false
+                        seen = now
+                        newest = now
+                        stale = false
+                        if case .type = move { skip = Self.unseen }
+                    }
+                    if let why = await unsafe(move, seen: seen, newest: &newest, stale: stale, after: last) {
                         guard alive() else { return }
                         onNote?("step held back: the screen changed")
                         turnedDown(why)
@@ -476,7 +593,7 @@ protocol Speaker: AnyObject {
                     guard alive() else { return }
                     note(move.told)
                     results.append(Outcome(id: call.id, text: text, failed: false))
-                    if move.leaps { skip = "Not done yet. Look at the new picture first." }
+                    if case .open = move { opened = true } else if move.leaps { skip = Self.unseen }
                     stale = true
                     last = move
                     // The next step may need what this one opened, such as a cursor.
@@ -493,13 +610,11 @@ protocol Speaker: AnyObject {
                 // Asked too early. The same conversation goes on, with better news.
                 if news.opening != nil {
                     if !extra.isEmpty { words += ". " + extra.joined(separator: ". "); extra = [] }
-                    news.opening = opening()
                 } else { news.words += extra; extra = [] }
                 news.picture = picture
                 continue
             }
-            if let last, case .look = last {} else if let last { await body.rest(max(0, last.rest - Self.settle(last))) }
-            guard alive(), let fresh = await look(mine, nil, settling: last?.stirs == true) else { return }
+            guard let fresh = await look(mine, nil, after: last, was: launched ?? newest.thumb) else { return }
             if last?.aimed != nil, fresh.thumb.share(picture.thumb) < 0.001, let i = results.lastIndex(where: { !$0.failed }) {
                 results[i] = Outcome(id: results[i].id, text: "Done, but nothing on the screen changed.", failed: false)
             }
@@ -511,7 +626,7 @@ protocol Speaker: AnyObject {
                 claude = brain()
                 before = nil
                 shown = [(picture.width, picture.height)]
-                news = News(opening: opening(), picture: picture)
+                news = News(opening: "", picture: picture)
             } else {
                 shown.append((picture.width, picture.height))
                 news = News(results: results, words: extra, picture: picture)
@@ -548,21 +663,29 @@ protocol Speaker: AnyObject {
         all += reply.calls.filter { !$0.isEmpty && !known.contains($0) }.map { Outcome(id: $0, text: "Not done. The request was over.", failed: true) }
         saved = (claude, shown, all, diary.count + (line.isEmpty ? 0 : 1), Date())
     }
-    /// With `settling`, waits for the screen to come to rest. A page that is
-    /// half there only costs another question to Claude.
-    private func look(_ mine: Int, _ ready: Task<Picture?, Never>?, settling: Bool = false) async -> Picture? {
-        guard var now = await see(mine, ready) else { return nil }
-        guard settling else { return now }
-        for _ in 0..<6 {
-            await body.rest(0.1)
+    /// After a step, waits for the screen to come to rest, and no longer. A
+    /// page that is half there only costs another question to Claude. `was` is
+    /// how it looked before: as long as nothing changed, it may still be to come.
+    private func look(_ mine: Int, _ ready: Task<Picture?, Never>?, after last: Move? = nil, was: Thumb? = nil) async -> Picture? {
+        guard let last, last.stirs else {
+            if let last { if case .look = last {} else { await body.rest(max(0, last.rest - Self.settle(last))) } }
+            return turn == mine ? await see(mine, ready) : nil
+        }
+        var waited = min(last.rest, 0.15)
+        await body.rest(waited)
+        guard turn == mine, var now = await see(mine, nil) else { return nil }
+        for _ in 0..<9 {
+            await body.rest(0.08)
+            waited += 0.08
             guard turn == mine else { return nil }
             guard let next = try? await body.picture() else { return now }
             let still = next.thumb.share(now.thumb) < 0.004
             now = next
-            if still { break }
+            if still, waited >= last.rest || was.map({ now.thumb.share($0) > 0.002 }) == true { break }
         }
-        return now
+        return turn == mine ? now : nil
     }
+    private static let unseen = "Not done yet. Look at the new picture first."
     private func see(_ mine: Int, _ ready: Task<Picture?, Never>?) async -> Picture? {
         if let first = await ready?.value { return turn == mine ? first : nil }
         for wait in [0.0, 0.5, 1.5] {
@@ -584,6 +707,7 @@ protocol Speaker: AnyObject {
         extra = []
         events = nil
         started = nil
+        phrase = nil
         ahead = nil
         onPlan?(nil)
         if !line.isEmpty, !silent {
@@ -644,7 +768,7 @@ protocol Speaker: AnyObject {
         case .look: return "Waiting"
         case .zoom: return "Looking closer"
         case .read: return "Reading"
-        case .say, .plan, .remember, .ask, .done, .ignore: return "Thinking"
+        case .say, .plan, .remember, .ask, .done, .ignore, .listen: return "Thinking"
         }
     }
     private static let quote = "<text_from_the_app>"
@@ -672,6 +796,12 @@ protocol Speaker: AnyObject {
     func wait() async {
         if isOpen { return }
         await withCheckedContinuation { waiting.append($0) }
+    }
+    /// Whoever waits has a look at how things are now.
+    func nudge() {
+        let all = waiting
+        waiting = []
+        all.forEach { $0.resume() }
     }
     func open() {
         isOpen = true

@@ -92,7 +92,7 @@ func testInstant() {
     same(Instant.move("Go home"), .press(Chord("home")!, times: 1, why: "home screen", commits: false))
     same(Instant.move("scroll down"), .scroll(.down, share: 0.4, x: 0.5, y: 0.5))
     same(Instant.move("Undo that."), .press(Chord("cmd+z")!, times: 1, why: "undo", commits: false))
-    for s in ["open my biology notes", "open Notes and write hello", "open a new tab", "open", "open the third link on this page", "scroll down to the references", "what is twelve times twelve", "undo the last three changes", "go to the next slide in my deck"] {
+    for s in ["open my garden notes", "open Notes and write hello", "open a new tab", "open", "open the third link on this page", "scroll down to the references", "what is twelve times twelve", "undo the last three changes", "go to the next slide in my deck"] {
         expect(Instant.move(s) == nil, "\(s) -> \(String(describing: Instant.move(s)))")
     }
     same(Instant.ahead("Open Notes and"), "notes")
@@ -203,8 +203,9 @@ func testTools() {
     for k in ["7", "the 7 key", "+", "equals", "plus button", "zero"] { expect(key(k), k) }
     for k in ["Next", "12", "New page"] { expect(!key(k), k) }
     // The list is valid JSON, and each field that is needed exists.
-    let list = try! JSONSerialization.jsonObject(with: Data(Tools.json.utf8)) as! [[String: Any]]
-    same(list.compactMap { $0["name"] as? String }, ["plan", "say", "tap", "type", "press", "scroll", "open_app", "hold", "drag", "zoom", "read_text", "look", "remember", "ask", "done", "ignore"])
+    let list = try! JSONSerialization.jsonObject(with: Data(Tools.offline.utf8)) as! [[String: Any]]
+    same((try! JSONSerialization.jsonObject(with: Data(Tools.json.utf8)) as! [[String: Any]]).last?["type"] as? String, "web_search_20250305")
+    same(list.compactMap { $0["name"] as? String }, ["plan", "say", "tap", "type", "press", "scroll", "open_app", "hold", "drag", "zoom", "read_text", "look", "remember", "ask", "done", "ignore", "listen"])
     for tool in list {
         let schema = tool["input_schema"] as! [String: Any]
         let fields = Set((schema["properties"] as! [String: Any]).keys)
@@ -260,9 +261,9 @@ func testHeard() {
 }
 
 func testEcho() {
-    let line = "Your page is ready. I put the quiz topics first."
+    let line = "Your page is ready. I put the trip topics first."
     // Its own voice, heard well or badly.
-    for own in ["your page is ready", "your page is ready I put the quiz topic first", "page is read", "", "your page was ready"] { same(Echo.cutsIn(own, over: line), nil) }
+    for own in ["your page is ready", "your page is ready I put the trip topic first", "page is read", "", "your page was ready"] { same(Echo.cutsIn(own, over: line), nil) }
     // Somebody else.
     same(Echo.cutsIn("your page is wait", over: line), 3)
     same(Echo.cutsIn("your page no", over: line), 2)

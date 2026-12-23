@@ -46,11 +46,11 @@ struct Cutter {
         }
         let half = Self.unfinished(plain)
         // Music or a fan never gets quiet, so the words alone count after a while.
-        if still >= (half ? 1.5 : 0.55) && quiet >= (half ? 1.5 : 0.65) || still >= (half ? 2.6 : 1.5) {
+        if still >= (half ? 1.5 : 0.45) && quiet >= (half ? 1.5 : 0.55) || still >= (half ? 2.6 : 1.5) {
             defer { clear() }
             return .sure(text)
         }
-        if !half, still >= 0.3, quiet >= 0.35, guessed != plain {
+        if !half, still >= 0.2, quiet >= 0.25, guessed != plain {
             guessed = plain
             return .maybe(text)
         }

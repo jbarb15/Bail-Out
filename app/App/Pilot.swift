@@ -56,10 +56,10 @@ import UIKit
         guard !look.isEmpty else { return }
         session.pose(paired: look != "setup")
         switch look {
-        case "live": stage = .on; heard = "Make a page called Biology notes"; state = .working("Typing"); goal = "A clear page of biology notes for Friday’s quiz"; hasKey = true
-        case "asking": stage = .on; heard = "Send it to my teacher"; state = .asking("Should I tap “Send” now?")
+        case "live": stage = .on; heard = "Find a pasta recipe and put it in my notes"; state = .working("Typing"); goal = "A short pasta recipe in Notes"; hasKey = true
+        case "asking": stage = .on; heard = "Send it to Sam"; state = .asking("Should I tap “Send” now?")
         case "trouble": problem = FlightFault.noLanding.message
-        case "settings": facts = ["Their biology teacher is Ms. Lee.", "They like short bullet points in their notes."]; hasKey = true
+        case "settings": facts = ["They like dark mode.", "Their shopping list is in Reminders."]; hasKey = true
         case "voice": Task { await sayAloud() }
         default: break
         }
@@ -76,7 +76,7 @@ import UIKit
             guard let tongue = await Task.detached(operation: { Tongue(VoiceStore.folder, voice: name) }).value else { lines.append("\(name): no voice"); continue }
             lines.append(String(format: "\(name): loaded in %.1f s", Date().timeIntervalSince(began)))
             var all = [Float]()
-            for piece in Lines.pieces("Okay, your biology page is ready. I put the quiz topics first, since that's on Friday. Want me to add some practice questions?") {
+            for piece in Lines.pieces("Okay, the recipe is in your notes. I left out the long introduction, since you only wanted the steps. Want me to make a shopping list?") {
                 let start = Date(), from = all.count
                 var first: Double?
                 await tongue.speak(piece) { part in
@@ -213,7 +213,9 @@ import UIKit
         runner.onPlan = { [weak self] in self?.goal = $0 }
         runner.onFact = { [weak self] in self?.learn($0) }
         runner.facts = { [weak self] in self?.facts ?? [] }
+        if key { runner.warmth = { await Claude(model: model, post: post).warm() } }
         self.runner = runner
+        runner.warm()
         stage = .on
         lastWord = Date()
         note("ready")

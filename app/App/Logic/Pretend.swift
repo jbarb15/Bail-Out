@@ -7,6 +7,7 @@ final class PretendBrain: Brain {
     private var count = 0
     init(_ turns: [[Move]]) { self.turns = turns }
     func fork() -> Brain { self }
+    let usage: Usage? = nil
 
     static let line = "Hello from Bail-Out! It typed this line all by itself."
     static var practice: PretendBrain {

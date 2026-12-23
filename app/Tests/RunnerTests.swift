@@ -8,6 +8,7 @@ import Foundation
     var slow = 0.0
     var fails: [String: Error] = [:]
     var blind = false
+    var onAct: ((Move) -> Void)?
     nonisolated func picture() async throws -> Picture { try await see() }
     func see() async throws -> Picture {
         try await Task.sleep(for: .milliseconds(3))
@@ -21,6 +22,7 @@ import Foundation
         if case .open(let name) = move, let error = fails[name] { throw error }
         if case .press(_, let times, _, _) = move, times > 60 { throw Snag(words: "1 to 60 times") }
         acts.append(move)
+        onAct?(move)
         if slow > 0 { try? await Task.sleep(for: .seconds(slow)) }
     }
     var text = "All the words.", closer: Data? = Data([7])
@@ -58,6 +60,7 @@ final class FakeBrain: Brain {
     let script: Script
     init(_ script: Script) { self.script = script }
     func fork() -> Brain { self }
+    var usage: Usage? { nil }
     func next(_ news: News, step: @escaping (Call) -> Void) async throws -> Reply {
         let line = await MainActor.run { () -> Script.Line in script.news.append(news); return script.lines.isEmpty ? .steps([.done("End.")]) : script.lines.removeFirst() }
         var steps = [Move](), wait = 0.002, end: BrainFault?, turned = false
@@ -375,7 +378,7 @@ final class FakeBrain: Brain {
     s.runner.guess("type a for me")
     try await Task.sleep(for: .seconds(0.05))
     s.runner.speaking("type a for me and b")
-    same(s.runner.state, .idle)
+    same(s.body.acts, [])
     s.runner.heard("type a for me and b")
     await idle(s)
     same(s.body.acts, [type("ab")])
@@ -394,9 +397,9 @@ final class FakeBrain: Brain {
     s = set([.steps([.ask("Which class?")]), .steps([.done("ok")])])
     s.runner.heard("make a page for my class")
     await asking(s)
-    s.runner.heard("Biology")
+    s.runner.heard("Garden")
     await idle(s)
-    same(s.script.news[1].words, ["Biology"])
+    same(s.script.news[1].words, ["Garden"])
 
     // Every question to Claude is counted: the one that ends a request exactly,
     // and one that was cut short as if it had been answered.
@@ -433,20 +436,20 @@ final class FakeBrain: Brain {
     await idle(s)
 
     // It says what it does while it goes on, keeps its plan, and learns.
-    s = set([.steps([.plan("Goal: A quiz page\nSteps: open, write"), .say("Let me look."), .remember("They like blue."), type("a")])] + (0..<12).map { _ in .steps([type("b")]) } + [.steps([.done("ok")])])
+    s = set([.steps([.plan("Goal: A trip page\nSteps: open, write"), .say("Let me look."), .remember("They like blue."), type("a")])] + (0..<12).map { _ in .steps([type("b")]) } + [.steps([.done("ok")])])
     var goals = [String?](), facts = [String]()
     s.runner.onPlan = { goals.append($0) }
     s.runner.onFact = { facts.append($0) }
     s.runner.facts = { facts }
-    s.runner.heard("get me ready for the quiz")
+    s.runner.heard("get me ready for the trip")
     await idle(s)
     same(s.speaker.said, ["Let me look.", "ok"])
     same(s.body.acts.count, 13)
-    same(goals.first, "A quiz page")
+    same(goals.first, "A trip page")
     same(goals.last, .some(nil))
     same(facts, ["They like blue."])
     let anew = s.script.news[10].opening ?? ""
-    expect(anew.contains("Goal: A quiz page") && anew.contains("They like blue."), anew)
+    expect(anew.contains("Goal: A trip page") && anew.contains("They like blue."), anew)
     // A closer look and the words of the page go to Claude. Nothing is done before it has seen them.
     s = set([.steps([.zoom(x: 0, y: 0, width: 0.1, height: 0.1), tap("x")]), .steps([.read(all: true), type("x")]), .steps([.done("ok")])])
     s.runner.heard("what does the small print say")

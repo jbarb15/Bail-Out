@@ -31,6 +31,8 @@ struct News {
     var results = [Outcome]()
     /// The owner's words since the last picture.
     var words = [String]()
+    /// The sentence the owner is in the middle of, or how it ended.
+    var phrase: String?
     var picture: Picture
 }
 struct Reply {
@@ -64,6 +66,14 @@ protocol Brain: AnyObject {
     func next(_ news: News, step: @escaping (Call) -> Void) async throws -> Reply
     /// A copy that goes on from here, while this one stays as it is.
     func fork() -> Brain
+    /// What the last answer cost so far, also when nobody waited for its end.
+    var usage: Usage? { get }
+}
+
+/// What this account turned out to allow.
+final class Ways {
+    var search = true
+    static let shared = Ways()
 }
 
 /// The way to Anthropic. Adds the key. The rest of the app never sees it.
@@ -85,29 +95,39 @@ final class Claude: Brain {
     private let pause: (Double) async throws -> Void
     /// Finished messages, as the text that was sent.
     private var history = [String]()
+    private let ways: Ways
+    private(set) var usage: Usage?
 
-    init(model: String, post: Post, pause: @escaping (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+    init(model: String, post: Post, ways: Ways = .shared, pause: @escaping (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.model = model
         self.post = post
+        self.ways = ways
         self.pause = pause
     }
 
     func fork() -> Brain {
-        let copy = Claude(model: model, post: post, pause: pause)
+        let copy = Claude(model: model, post: post, ways: ways, pause: pause)
         copy.history = history
         return copy
     }
     func next(_ news: News, step: @escaping (Call) -> Void) async throws -> Reply {
         let said = Self.message(news)
-        let body = body(history + [said])
-        var tries = 0
+        var new = [said], tries = 0, before = Usage(), spoken = ""
+        usage = nil
         while true {
             var given = 0
             do {
-                let answer = try await listen(body, news.picture) { given += 1; step($0) }
-                history += [said, answer.message]
+                let answer = try await listen(body(history + new), news.picture, before, &spoken) { given += 1; step($0) }
+                new.append(answer.message)
+                // It searches the web and goes on after that.
+                if answer.paused, new.count < 8 { before = answer.reply.usage; continue }
+                history += new
                 return answer.reply
             } catch let fault as BrainFault {
+                if given == 0, ways.search, case .muddled(let why) = fault, why.lowercased().contains("web search") || why.contains("web_search") {
+                    ways.search = false
+                    continue
+                }
                 tries += 1
                 // Only what is likely to pass, and never after a step was handed over.
                 guard given == 0, tries < 3, fault == .busy || fault == .offline && tries < 2 else { throw fault }
@@ -119,12 +139,27 @@ final class Claude: Brain {
     // MARK: Asking
 
     private func body(_ messages: [String]) -> Data {
-        var s = "{\"model\":\(JSON.quoted(model)),\"max_tokens\":\(Self.longest),\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\"},"
-        s += "\"output_config\":{\"effort\":\"\(Level.effort(model))\"},"
+        var s = "{\"max_tokens\":\(Self.longest),\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\"},"
         if Level.backed(model) { s += "\"fallbacks\":\"default\"," }
-        s += "\"system\":\(JSON.quoted(Prompt.system)),\"tools\":\(Tools.json),\"messages\":["
-        s += messages.joined(separator: ",") + "]}"
+        s += common + ",\"messages\":[" + messages.joined(separator: ",") + "]}"
         return Data(s.utf8)
+    }
+    /// What every request begins with. Marked by itself, so that Anthropic
+    /// has it ready for each new conversation.
+    private var common: String {
+        "\"model\":\(JSON.quoted(model)),\"output_config\":{\"effort\":\"\(Level.effort(model))\"},\"tools\":\(ways.search ? Tools.json : Tools.offline),"
+            + "\"system\":[{\"type\":\"text\",\"text\":\(JSON.quoted(Prompt.system)),\"cache_control\":{\"type\":\"ephemeral\"}}]"
+    }
+    /// Lets Anthropic read the instructions before they are needed, and keeps
+    /// the connection open. No answer is written.
+    func warm() async -> Usage? {
+        let body = Data("{\"max_tokens\":0,\(common),\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}".utf8)
+        guard let answer = try? await post.send(body, betas: nil), answer.status == 200 else { return nil }
+        var text = ""
+        do { for try await line in answer.lines { text += line } } catch { return nil }
+        var usage = Usage()
+        Self.read(((try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any])?["usage"], into: &usage)
+        return usage
     }
     private static func message(_ news: News) -> String {
         func text(_ s: String) -> String { "{\"type\":\"text\",\"text\":\(JSON.quoted(s))}" }
@@ -137,6 +172,7 @@ final class Claude: Brain {
         }
         if let opening = news.opening { parts.append(text(opening)) }
         if !news.words.isEmpty { parts.append(text("The owner says: " + news.words.joined(separator: " "))) }
+        if let phrase = news.phrase { parts.append(text(phrase)) }
         let p = news.picture
         if news.opening == nil { parts.append(text(Prompt.size(p))) }
         parts.append(image(p.jpeg))
@@ -152,7 +188,7 @@ final class Claude: Brain {
     /// One block of the answer while it arrives.
     private struct Block {
         var head: [String: Any]
-        var text = "", thinking = "", signature = "", input = ""
+        var text = "", thinking = "", signature = "", input = "", cited = [Any]()
         var type: String { head["type"] as? String ?? "" }
 
         /// The same block, to send back. The input keeps Claude's own spelling.
@@ -163,17 +199,19 @@ final class Claude: Brain {
                 h["thinking"] = (head["thinking"] as? String ?? "") + thinking
                 h["signature"] = (head["signature"] as? String ?? "") + signature
             }
-            h["input"] = nil
+            if !cited.isEmpty { h["citations"] = (head["citations"] as? [Any] ?? []) + cited }
+            if type == "tool_use" || type == "server_tool_use" { h["input"] = nil }
             var s = String(decoding: (try? JSONSerialization.data(withJSONObject: h, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8), as: UTF8.self)
-            if type == "tool_use" { s.removeLast(); s += ",\"input\":\(valid && !input.isEmpty ? input : "{}")}" }
+            if type == "tool_use" || type == "server_tool_use" { s.removeLast(); s += ",\"input\":\(valid && !input.isEmpty ? input : "{}")}" }
             return s
         }
     }
 
-    private func listen(_ body: Data, _ picture: Picture, step: (Call) -> Void) async throws -> (message: String, reply: Reply) {
+    /// `before` and `said` are from the part of the answer before a search.
+    private func listen(_ body: Data, _ picture: Picture, _ before: Usage, _ said: inout String, step: (Call) -> Void) async throws -> (message: String, reply: Reply, paused: Bool) {
         var blocks = [Int: Block]()
         var done = [(Int, String)]()
-        var usage = Usage(), served = model, stop = "", steps = 0, said = "", ended = false, turned = false, calls = [String]()
+        var usage = Usage(), served = model, stop = "", steps = 0, ended = false, turned = false, calls = [String]()
         do {
             let answer = try await post.send(body, betas: Level.backed(model) ? "server-side-fallback-2026-07-01" : nil)
             guard answer.status == 200 else {
@@ -190,6 +228,7 @@ final class Claude: Brain {
                     let message = event["message"] as? [String: Any]
                     served = message?["model"] as? String ?? served
                     Self.read(message?["usage"], into: &usage)
+                    self.usage = before + usage
                 case "content_block_start":
                     let head = event["content_block"] as? [String: Any] ?? [:]
                     blocks[index] = Block(head: head)
@@ -200,6 +239,7 @@ final class Claude: Brain {
                     blocks[index]?.thinking += delta["thinking"] as? String ?? ""
                     blocks[index]?.signature += delta["signature"] as? String ?? ""
                     blocks[index]?.input += delta["partial_json"] as? String ?? ""
+                    if let cite = delta["citation"] { blocks[index]?.cited.append(cite) }
                 case "content_block_stop":
                     guard let block = blocks[index] else { continue }
                     var valid = true
@@ -218,6 +258,7 @@ final class Claude: Brain {
                 case "message_delta":
                     stop = (event["delta"] as? [String: Any])?["stop_reason"] as? String ?? stop
                     Self.read(event["usage"], into: &usage)
+                    self.usage = before + usage
                 case "message_stop": ended = true
                 case "error":
                     let kind = (event["error"] as? [String: Any])?["type"] as? String ?? ""
@@ -235,14 +276,14 @@ final class Claude: Brain {
         guard ended else { throw BrainFault.offline }
         switch stop {
         case "refusal": throw BrainFault.declined
-        case "tool_use" where steps > 0: break
+        case "tool_use" where steps > 0, "pause_turn" where steps == 0: break
         case "end_turn" where steps == 0 && !said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
             // It just talked. That is an answer too.
-            step(Call(id: "", name: "done", move: .success(.done(String(said.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))))))
+            step(Call(id: "", name: "done", move: .success(.done(String(said.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1500))))))
         default: throw BrainFault.muddled("stopped by \(stop.isEmpty ? "nothing" : stop)")
         }
         let content = done.sorted { $0.0 < $1.0 }.map(\.1).joined(separator: ",")
-        return ("{\"role\":\"assistant\",\"content\":[\(content)]}", Reply(usage: usage, model: served, turned: turned, calls: calls))
+        return ("{\"role\":\"assistant\",\"content\":[\(content)]}", Reply(usage: before + usage, model: served, turned: turned, calls: calls), stop == "pause_turn")
     }
     /// Later counts replace earlier ones: they are totals.
     private static func read(_ any: Any?, into usage: inout Usage) {
@@ -251,6 +292,7 @@ final class Claude: Brain {
         if let n = u["cache_creation_input_tokens"] as? Int { usage.cacheWrite = n }
         if let n = u["cache_read_input_tokens"] as? Int { usage.cacheRead = n }
         if let n = u["output_tokens"] as? Int { usage.output = n }
+        if let n = (u["server_tool_use"] as? [String: Any])?["web_search_requests"] as? Int { usage.searches = n }
     }
     static func fault(_ status: Int, _ body: String) -> BrainFault {
         let error = ((try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any])?["error"] as? [String: Any]

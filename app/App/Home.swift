@@ -111,7 +111,7 @@ struct Home: View {
     private var examples: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(pilot.hasKey ? "Things to say" : "With a key you can say").font(.headline)
-            ForEach(["Get me ready for my biology quiz. My notes are in OneNote.", "This intro is boring. Can you fix it?",
+            ForEach(["Find me a good pasta recipe and put it in my notes.", "This intro is boring. Can you fix it?",
                      "What’s this article actually saying?", "Find a good pizza place near me and put it in my notes."], id: \.self) { Text("“\($0)”") }
             Text("Just talk, even while it’s talking or working. It stops and listens. Say **stop** to drop everything.").padding(.top, 4)
         }

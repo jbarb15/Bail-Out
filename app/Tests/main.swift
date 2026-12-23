@@ -35,6 +35,8 @@ await suite("tar", testTar)
 await suite("new tools", testNewTools)
 await suite("claude", testClaude)
 await suite("runner", testRunner)
+await suite("draft", testDraft)
+await suite("quicker", testQuicker)
 if let port = ProcessInfo.processInfo.environment["MOCK_PORT"] { await suite("network") { try await testNetwork(port) } }
 print("\(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

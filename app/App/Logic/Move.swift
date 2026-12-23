@@ -22,6 +22,8 @@ enum Move: Equatable {
     case ask(String)
     case done(String)
     case ignore
+    /// The owner is still talking, and more of it is needed.
+    case listen
 
     /// In words, for Claude's own record of a long task.
     var told: String {
@@ -42,6 +44,7 @@ enum Move: Equatable {
         case .ask(let words): return "asked: \(words)"
         case .done(let words): return "said: \(words)"
         case .ignore: return "ignored it"
+        case .listen: return "listened"
         }
     }
     /// The app or page may be another one afterwards.
@@ -51,8 +54,28 @@ enum Move: Equatable {
         case .type(_, _, let enter, _): return enter
         // Other keys are mostly made for typing next. A tap after one is checked against a new picture.
         case .press(let chord, _, _, _): return chord.key == "home"
-        case .tap, .say, .plan, .remember, .ask, .done, .ignore: return false
+        case .tap, .say, .plan, .remember, .ask, .done, .ignore, .listen: return false
         }
+    }
+    /// Does no harm if the owner's sentence ends another way. Only finds the
+    /// way there, so it can happen while they are still talking.
+    var mild: Bool {
+        switch self {
+        case .open, .scroll, .look, .zoom, .plan: return true
+        case .press(let chord, let times, _, let commits): return !commits && times == 1 && ["home", "cmd+l", "cmd+t", "cmd+f"].contains(chord.name)
+        case .tap(_, _, let times, let what, let commits):
+            return !commits && times == 1 && Rules.judge(self) == .go && Self.lasting.isDisjoint(with: Words.pieces(what))
+        default: return false
+        }
+    }
+    /// Buttons that do something for good or that somebody else notices.
+    private static let lasting: Set<String> = ["follow", "unfollow", "like", "unlike", "join", "leave", "call", "facetime", "accept", "decline", "allow", "share", "invite", "add", "done",
+                                               "save", "confirm", "ok", "okay", "yes", "agree", "continue", "start", "stop", "record", "recording", "switch", "toggle", "checkbox", "check", "on", "off",
+                                               "clear", "reset", "replace", "block", "report", "archive", "mute", "answer", "option", "choice", "next", "finish", "get", "install", "update", "rsvp", "vote"]
+    /// A shortcut that puts the cursor in a new or empty place, whatever was there.
+    var launches: Bool {
+        guard case .press(let chord, 1, _, false) = self else { return false }
+        return ["cmd+n", "cmd+t", "cmd+l", "cmd+f"].contains(chord.name)
     }
     /// Needs the place it was aimed at to be where the picture showed it.
     var aimed: (x: Double, y: Double)? {
@@ -78,7 +101,7 @@ enum Move: Equatable {
         case .press(let chord, _, _, _): return chord.leaps ? 0.45 : 0.15
         case .look(let seconds): return seconds
         case .read: return 0.1
-        case .zoom, .say, .plan, .remember, .ask, .done, .ignore: return 0
+        case .zoom, .say, .plan, .remember, .ask, .done, .ignore, .listen: return 0
         }
     }
     /// The screen may go on moving for a while, so it has to come to rest first.
@@ -182,12 +205,14 @@ enum Tools {
         case "ask": return text("question").isEmpty ? no("There was no question.") : .success(.ask(text("question", 400)))
         case "done": return .success(.done(text("say", 1500)))
         case "ignore": return .success(.ignore)
+        case "listen": return .success(.listen)
         default: return no("There is no such tool.")
         }
     }
 
     /// In this order, so that Claude names a thing before it says where it is.
-    static let json: String = {
+    static let json = all(search: true), offline = all(search: false)
+    private static func all(search: Bool) -> String {
         func words(_ about: String) -> JSON { ["type": "string", "description": .text(about)] }
         func whole(_ about: String) -> JSON { ["type": "integer", "description": .text(about)] }
         func pick(_ values: [String], _ about: String) -> JSON { ["type": "string", "enum": .list(values.map(JSON.text)), "description": .text(about)] }
@@ -197,6 +222,7 @@ enum Tools {
             ["name": .text(name), "description": .text(about), "eager_input_streaming": true,
              "input_schema": ["type": "object", "properties": .map(fields), "required": .list(needs.map(JSON.text)), "additionalProperties": false]]
         }
+        let web: [JSON] = search ? [["type": "web_search_20250305", "name": "web_search", "max_uses": 4]] : []
         return JSON.list([
             tool("plan", "For longer jobs: what the owner really wants to have in the end, and how to get there. You keep it when older pictures are gone. Call it again when it changes.",
                  [("goal", words("the result the owner is after, with what a good one looks like")), ("steps", words("the steps left, and anything found out on the way that is still needed"))], ["goal", "steps"]),
@@ -222,12 +248,13 @@ enum Tools {
             tool("read_text", "Get the words themselves from the app in front, also those further down. For articles, documents and long pages. For all, tap in the text of a document first if it has no cursor.",
                  [("what", pick(["all", "selection"], "the whole page or document, or what is selected now"))], ["what"]),
             tool("look", "Wait for something that is still loading, then get a new picture.", [("seconds", ["type": "number", "description": "0.3 to 5"])], ["seconds"]),
-            tool("remember", "Keep something the owner told you, for all later days. The owner can see and delete these in Settings.", [("fact", words("one short sentence, such as: Their biology teacher is Ms. Lee."))], ["fact"]),
+            tool("remember", "Keep something the owner told you, for all later days. The owner can see and delete these in Settings.", [("fact", words("one short sentence, such as: They like short answers."))], ["fact"]),
             tool("ask", "Ask the owner something only they can decide. They answer by voice. Never use it to get permission for a step: commits does that.", [("question", words("one short question, with your suggestion in it"))], ["question"]),
             tool("done", "The request is finished, or can't be done. This is said out loud.", [("say", words("what a friend would say now: the result in a short sentence, or the full answer to their question. Empty if there is nothing worth saying"))], ["say"]),
             tool("ignore", "The words weren't meant for you: a conversation in the room, a video, half a thought.", [], []),
-        ]).text
-    }()
+            tool("listen", "Only while the owner is still talking: you need more of the sentence before you can do anything useful.", [], []),
+        ] + web).text
+    }
 }
 
 /// JSON that keeps the order it was written in.
