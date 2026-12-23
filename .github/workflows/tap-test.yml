@@ -51,6 +51,8 @@ jobs:
           cp -R build/app/Build/Products/Release-iphoneos/BailOut.app build/Payload/
           cp LICENSE-MobileDive NOTICE-MobileDive build/Payload/BailOut.app/
           cp Engine/device/THIRD-PARTY-LICENSES.txt build/Payload/BailOut.app/
+          lipo -info build/Payload/BailOut.app/BailOut
+          nm -u build/Payload/BailOut.app/BailOut | grep -E "_(rr|flight|bail)_" && exit 1
           plutil -p build/Payload/BailOut.app/Info.plist
           (cd build && zip -qry Bail-Out-tap-test.ipa Payload)
           ls -la build/Bail-Out-tap-test.ipa

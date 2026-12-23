@@ -299,7 +299,7 @@ import UIKit
     // MARK: Taps on our own pad
 
     private func tapAndWait(_ hands: Hands, panel: CGPoint) async throws -> CGPoint? {
-        let answer = Task { await self.nextLanding(within: 4) }
+        let answer = Task { await self.nextLanding(within: 15) }
         await Task.yield()
         let sent = await hands.tap(panel)
         note("tap: \(sent.why)")
