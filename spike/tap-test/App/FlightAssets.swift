@@ -17,29 +17,56 @@ enum FlightAssets {
         let sha256: String
     }
 
-    // From Xcode 27.3, build 27C47. The mirror's BuildManifest.plist changes
-    // four Info.Path entries to flat names. The four payloads match Xcode.
-    static let manifest = Asset(key: "", name: "BuildManifest.plist", size: 804_097,
-        sha256: "82dfaea6380c3c4e4c9f2d367b0f8524d3ccf3669ad5ce7d4a4f84b9daed61cb")
-    static let payloads = [
-        Asset(key: "Cryptex1,CryptexInfoPlist", name: "Image.dmg.cryptex_info", size: 428,
-              sha256: "d4cc2a0ac05e7df055e508a121188f046e0c811fb51df3196b47fa6d27631dfc"),
-        Asset(key: "Cryptex1,GenericTrustCache", name: "Image.dmg.trustcache", size: 1_983,
-              sha256: "d679b8aba65c3b38a0effb50c6e64865bcf83501bf614e212bd1343731b540ba"),
-        Asset(key: "Cryptex1,GenericVolume", name: "Image.dmg.root_hash", size: 229,
-              sha256: "757685da3dbc0d572682359ae9fb6ddcc53bf46f9af178359d55a03c6d40f500"),
-        Asset(key: "Cryptex1,GenericDmg", name: "Image.dmg", size: 19_717_632,
-              sha256: "e4b0de4bdf85edaacd01da60813e19aace08c727acb4ceb0e5309c7a3d2d8cea")
-    ]
-    // The same commit from GitHub and from jsDelivr's public copy of it. Some
-    // networks block one. A source is never trusted: every file has to match
-    // the size and digest above, whoever sent it.
-    static let sources = [
-        URL(string: "https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!,
-        URL(string: "https://cdn.jsdelivr.net/gh/doronz88/DeveloperDiskImage@03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!,
-        URL(string: "https://fastly.jsdelivr.net/gh/doronz88/DeveloperDiskImage@03e4af735b4aed4139404f1ca3ad708033abca5a/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")!
-    ]
-    static let folder = "support-27C47"
+    /// Apple's developer image from one Xcode, on a public mirror. Its
+    /// BuildManifest.plist has four Info.Path entries changed to flat names.
+    struct Release: Sendable {
+        let version: String
+        let build: String
+        let commit: String
+        let manifest: Asset
+        let payloads: [Asset]
+        var folder: String { "support-" + build }
+        var size: Int { payloads.reduce(manifest.size) { $0 + $1.size } }
+        // The same commit from GitHub and from jsDelivr's public copy of it.
+        // Some networks block one. A source is never trusted: every file has
+        // to match the size and digest below, whoever sent it.
+        var sources: [URL] {
+            ["https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/\(commit)",
+             "https://cdn.jsdelivr.net/gh/doronz88/DeveloperDiskImage@\(commit)",
+             "https://fastly.jsdelivr.net/gh/doronz88/DeveloperDiskImage@\(commit)"]
+                .map { URL(string: $0 + "/PersonalizedImages/Xcode_iOS_DDI_Cryptex/")! }
+        }
+        init(_ version: String, _ build: String, commit: String, manifest: String,
+             info: String, trust: (Int, String), hash: String, image: (Int, String)) {
+            self.version = version
+            self.build = build
+            self.commit = commit
+            self.manifest = Asset(key: "", name: "BuildManifest.plist", size: 804_097, sha256: manifest)
+            payloads = [
+                Asset(key: "Cryptex1,CryptexInfoPlist", name: "Image.dmg.cryptex_info", size: 428, sha256: info),
+                Asset(key: "Cryptex1,GenericTrustCache", name: "Image.dmg.trustcache", size: trust.0, sha256: trust.1),
+                Asset(key: "Cryptex1,GenericVolume", name: "Image.dmg.root_hash", size: 229, sha256: hash),
+                Asset(key: "Cryptex1,GenericDmg", name: "Image.dmg", size: image.0, sha256: image.1)
+            ]
+        }
+    }
+    static let v27_2 = Release("27.2", "27B52", commit: "dcec53989fa57695c2b3d3e11c2585f4735b2fef",
+        manifest: "537391eb2f37e604fc693f422c1568af97220067853e663391ba3e8258569d6e",
+        info: "0180ee20ce5daa7978fe38f24c742361726789ea6af82c3c1d2afc480734a531",
+        trust: (1_851, "2719aa3f1c99245432512116fb8a56d55ec224c706e545772d4c17c1233ac475"),
+        hash: "5f3281961396be5fe008e11641ffc25c7db24c11d3789ff0c4ff0fa6d47b94ca",
+        image: (17_239_040, "500d4139f7963650e6c796d950267ed38909e7d183ad26bba073257529bfe173"))
+    static let v27_3 = Release("27.3", "27C47", commit: "03e4af735b4aed4139404f1ca3ad708033abca5a",
+        manifest: "82dfaea6380c3c4e4c9f2d367b0f8524d3ccf3669ad5ce7d4a4f84b9daed61cb",
+        info: "d4cc2a0ac05e7df055e508a121188f046e0c811fb51df3196b47fa6d27631dfc",
+        trust: (1_983, "d679b8aba65c3b38a0effb50c6e64865bcf83501bf614e212bd1343731b540ba"),
+        hash: "757685da3dbc0d572682359ae9fb6ddcc53bf46f9af178359d55a03c6d40f500",
+        image: (19_717_632, "e4b0de4bdf85edaacd01da60813e19aace08c727acb4ceb0e5309c7a3d2d8cea"))
+
+    /// The one nearest this iPadOS first, then the other.
+    static func releases(major: Int, minor: Int) -> [Release] {
+        major > 27 || (major == 27 && minor >= 3) ? [v27_3, v27_2] : [v27_2, v27_3]
+    }
     static let controller = URL(string: "https://gs.apple.com/TSS/controller?action=2")!
     static let ticketLimit = 512 * 1024
 
@@ -57,14 +84,16 @@ enum FlightAssets {
     }
     /// Once iOS has the image these files have no further use.
     static func discard() {
-        try? FileManager.default.removeItem(at: store.appendingPathComponent(folder, isDirectory: true))
+        for release in [v27_2, v27_3] {
+            try? FileManager.default.removeItem(at: store.appendingPathComponent(release.folder, isDirectory: true))
+        }
     }
 
-    static func prepare(progress: @escaping @Sendable (Int) -> Void) async throws -> URL {
+    static func prepare(_ release: Release, progress: @escaping @Sendable (Int) -> Void) async throws -> URL {
         note.text = "saved copy"
-        return try await stage(in: store, progress: progress) { file, saved, onBytes in
+        return try await stage(release, in: store, progress: progress) { file, saved, onBytes in
             try await requireWiFi()
-            return try await collect(file, saved: saved, onBytes: onBytes) { request, resume, onBytes in
+            return try await collect(file, from: release.sources, saved: saved, onBytes: onBytes) { request, resume, onBytes in
                 let transfer = Transfer(limit: file.size, failure: .mirror, resume: resume, onBytes: onBytes)
                 do { return (try await transfer.fetch(request, using: configuration()), nil) }
                 catch let problem as Problem { return (transfer.received, problem) }
@@ -77,7 +106,7 @@ enum FlightAssets {
 
     /// Go around the sources, continuing where the last one stopped. Two full
     /// rounds without a complete file means this network can't provide it.
-    static func collect(_ file: Asset, saved: Data, onBytes: @escaping @Sendable (Int) -> Void,
+    static func collect(_ file: Asset, from sources: [URL], saved: Data, onBytes: @escaping @Sendable (Int) -> Void,
                         pause: Duration = .milliseconds(400), fetch: Fetch) async throws -> Data {
         var body = saved.count < file.size ? saved : Data()
         for turn in 0..<(sources.count * 2) {
@@ -107,13 +136,13 @@ enum FlightAssets {
 
     /// Finished files stay for the next attempt and are checked again before
     /// use. An unfinished one is kept apart so it can never be mistaken for one.
-    static func stage(in parent: URL, progress: @escaping @Sendable (Int) -> Void,
+    static func stage(_ release: Release, in parent: URL, progress: @escaping @Sendable (Int) -> Void,
                       download: Download) async throws -> URL {
         try Task.checkCancellation()
-        let files = [manifest] + payloads
+        let files = [release.manifest] + release.payloads
         let total = files.reduce(0) { $0 + $1.size }
-        let directory = parent.appendingPathComponent(folder, isDirectory: true)
-        let part = parent.appendingPathComponent(folder + ".part")
+        let directory = parent.appendingPathComponent(release.folder, isDirectory: true)
+        let part = parent.appendingPathComponent(release.folder + ".part")
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -144,7 +173,7 @@ enum FlightAssets {
             }
             guard matches(body, file) else { throw Problem.integrity }
             if file.key.isEmpty {
-                digests = try manifestDigests(body)
+                digests = try manifestDigests(body, release)
             } else {
                 guard Data(SHA384.hash(data: body)) == digests[file.key] else { throw Problem.integrity }
             }
@@ -164,8 +193,8 @@ enum FlightAssets {
         #endif
     }
 
-    static func manifestDigests(_ body: Data) throws -> [String: Data] {
-        guard let plist = dictionary(body), plist["ProductBuildVersion"] as? String == "27C47",
+    static func manifestDigests(_ body: Data, _ release: Release) throws -> [String: Data] {
+        guard let plist = dictionary(body), plist["ProductBuildVersion"] as? String == release.build,
               let identities = plist["BuildIdentities"] as? [[String:Any]] else { throw Problem.integrity }
         let selected = identities.filter {
             let info = $0["Info"] as? [String:Any]
@@ -174,7 +203,7 @@ enum FlightAssets {
         guard selected.count == 1,
               let parts = selected[0]["Manifest"] as? [String:[String:Any]] else { throw Problem.integrity }
         var result = [String:Data]()
-        for file in payloads {
+        for file in release.payloads {
             guard let part = parts[file.key], let info = part["Info"] as? [String:Any],
                   info["Path"] as? String == file.name,
                   let digest = part["Digest"] as? Data, digest.count == 48 else { throw Problem.integrity }
@@ -193,7 +222,7 @@ enum FlightAssets {
         return try parseTicket(result)
     }
 
-    static func assetRequest(_ file: Asset, from source: URL = sources[0], after count: Int = 0) -> URLRequest {
+    static func assetRequest(_ file: Asset, from source: URL, after count: Int = 0) -> URLRequest {
         var request = URLRequest(url: source.appendingPathComponent(file.name))
         if count > 0 { request.setValue("bytes=\(count)-", forHTTPHeaderField: "Range") }
         request.setValue("BailOut/1", forHTTPHeaderField: "User-Agent")

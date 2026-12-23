@@ -26,7 +26,49 @@ const HID: &str = "com.apple.coredevice.hid.universalhidservice";
 const APPS: &str = "com.apple.coredevice.appservice";
 const DDI: &str = "com.apple.MobileAsset.DDI";
 // Must match the Swift manifest pin. Validate the same bytes we parse here.
-const MANIFEST_SHA256: &str = "82dfaea6380c3c4e4c9f2d367b0f8524d3ccf3669ad5ce7d4a4f84b9daed61cb";
+const MANIFEST_SHA256: [&str; 2] = [
+    "537391eb2f37e604fc693f422c1568af97220067853e663391ba3e8258569d6e", // 27.2, 27B52
+    "82dfaea6380c3c4e4c9f2d367b0f8524d3ccf3669ad5ce7d4a4f84b9daed61cb", // 27.3, 27C47
+];
+
+// Bail-Out: what cryptexd said when it refused, for the owner's report.
+static REFUSAL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+fn note_refusal(why: String) {
+    *REFUSAL.lock().unwrap_or_else(|e| e.into_inner()) = why;
+}
+/// Error domains, codes and descriptions, outermost first. Nothing else in the
+/// reply is kept.
+fn refusal(reply: &Value) -> String {
+    fn walk(value: &Value, depth: usize, out: &mut Vec<String>) {
+        if depth > 8 { return }
+        match value {
+            Value::Dictionary(d) => {
+                for (key, value) in d {
+                    let named = ["error", "code", "domain", "Description", "Reason"].iter().any(|k| key.ends_with(k));
+                    match value {
+                        Value::String(s) if named => out.push(format!("{key}={s}")),
+                        Value::Integer(n) if named => out.push(format!("{key}={n}")),
+                        _ => walk(value, depth + 1, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, depth + 1, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(reply, 0, &mut out);
+    if out.is_empty() {
+        let keys: Vec<&str> = reply.as_dictionary().map(|d| d.keys().map(String::as_str).collect()).unwrap_or_default();
+        out.push(format!("no error given, keys: {}", keys.join(", ")));
+    }
+    out.join("; ").chars().filter(|c| !c.is_control()).take(900).collect()
+}
+/// The last refusal, or empty. Free with rr_string_free.
+#[no_mangle]
+pub extern "C" fn bail_image_refusal() -> *mut c_char {
+    super::c_string(REFUSAL.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
 const MAX_TICKET: usize = 1024 * 1024;
 const COMPONENTS: [(&str, &str); 4] = [
     ("Cryptex1,GenericDmg", "Image.dmg"),
@@ -203,7 +245,7 @@ fn assets(directory: &Path) -> Option<Cryptex1Assets> {
     }
     let root = fs::canonicalize(directory).ok()?;
     let manifest = read_file(&root, "BuildManifest.plist", 8 << 20)?;
-    if format!("{:x}", Sha256::digest(&manifest)) != MANIFEST_SHA256 {
+    if !MANIFEST_SHA256.contains(&format!("{:x}", Sha256::digest(&manifest)).as_str()) {
         return None;
     }
     let manifest: Dictionary = plist::from_bytes(&manifest).ok()?;
@@ -340,6 +382,7 @@ fn succeeded(reply: &Value) -> bool {
     })
 }
 async fn install(link: &mut Link, directory: &Path, ticket: &[u8]) -> Option<i32> {
+    note_refusal(String::new());
     let Some(a)=assets(directory) else {return Some(-1)};
     let Ok(properties)=a.cryptex1_properties() else {return Some(-1)};
     let r = CryptexInstallRequest::new(
@@ -366,10 +409,24 @@ async fn install(link: &mut Link, directory: &Path, ticket: &[u8]) -> Option<i32
     for (n, (_, part)) in transfers(&r).into_iter().enumerate() {
         if link.stop.raised() || rpc.send_file_transfer(n as u64 + 1, part).await.is_err() {return Some(-4);}
     }
-    let Ok(reply)=rpc.recv().await else {return Some(-5)};
-    if !succeeded(&reply) {return Some(-6);}
+    let reply = match rpc.recv().await {
+        Ok(reply) => reply,
+        Err(e) => {
+            note_refusal(format!("no reply: {e:?}").chars().take(300).collect());
+            drop(rpc);
+            return Some(if has_ddi(link).await == Some(true) { 1 } else { -5 });
+        }
+    };
     drop(rpc);
-    Some(if has_ddi(link).await==Some(true){1}else{-7})
+    let accepted = succeeded(&reply);
+    if !accepted { note_refusal(refusal(&reply)); }
+    // The inventory decides, not the wording of the reply: some releases leave
+    // the error number out when nothing went wrong.
+    Some(match (has_ddi(link).await, accepted) {
+        (Some(true), _) => 1,
+        (_, true) => -7,
+        _ => -6,
+    })
 }
 
 fn perform<T: Send>(
@@ -500,4 +557,30 @@ pub unsafe extern "C" fn flight_image_install(
         install(link, &path, ticket).await
     })
     .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_refusal_keeps_the_reasons_and_nothing_else() {
+        let reply: Value = plist::from_bytes(br#"<?xml version="1.0"?><plist version="1.0"><dict>
+            <key>secret</key><string>private</string>
+            <key>cferr</key><dict><key>cferr_domain</key><string>com.apple.security.cryptex</string>
+            <key>cferr_code</key><integer>11</integer>
+            <key>cferr_userinfo</key><dict><key>NSLocalizedDescription</key><string>nope</string>
+            <key>NSUnderlyingError</key><dict><key>cferr_code</key><integer>79</integer></dict></dict></dict></dict></plist>"#).unwrap();
+        let said = refusal(&reply);
+        for part in ["cferr_domain=com.apple.security.cryptex", "cferr_code=11", "NSLocalizedDescription=nope", "cferr_code=79"] {
+            assert!(said.contains(part), "{said}");
+        }
+        assert!(!said.contains("private"));
+        assert!(refusal(&Value::Dictionary(Dictionary::new())).starts_with("no error given"));
+    }
+    /// BAIL_DDI names folders holding each image, as the app downloads them.
+    #[test]
+    fn the_pinned_images_load() {
+        let Ok(folders) = std::env::var("BAIL_DDI") else { return };
+        for folder in folders.split(':') { assert!(assets(Path::new(folder)).is_some(), "{folder}"); }
+    }
 }

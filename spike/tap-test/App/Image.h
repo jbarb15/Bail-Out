@@ -21,6 +21,8 @@ int32_t flight_image_installed(RRDevice *device);
 // The caller owns the sensitive result and must free it once with its length.
 int32_t flight_image_request(RRDevice *device, const char *directory,
                              uint8_t **out, size_t *len);
+// Bail-Out: why iPadOS refused the last install. Free with rr_string_free.
+char *bail_image_refusal(void);
 void flight_image_free(uint8_t *bytes, size_t len);
 // Only submit the ticket returned by Apple. 1 installed and confirmed,
 // 2 already present, 0 unknown, negative stage if unsuccessful. Always reopen before using new services.

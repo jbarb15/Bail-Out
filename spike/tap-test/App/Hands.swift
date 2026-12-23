@@ -77,6 +77,8 @@ final class Hands: @unchecked Sendable {
         }
     }
 
+    static var refusal: String { text(bail_image_refusal()) ?? "" }
+
     // MARK: Actions
 
     struct Answer: Decodable {

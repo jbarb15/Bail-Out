@@ -200,25 +200,12 @@ import UIKit
         default: throw FlightFault.support("probe \(state)")
         }
         guard install else { return false }
-        status = "Downloading Apple’s developer tools…"
-        let folder = try await FlightAssets.prepare { percent in
-            Task { @MainActor [weak self] in
-                if self?.outcome == .running { self?.status = "Downloading Apple’s developer tools… \(percent)%" }
-            }
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        var installed = false
+        for release in FlightAssets.releases(major: system.majorVersion, minor: system.minorVersion) where !installed {
+            installed = try await install(release, &hands)
         }
-        note("image downloaded and checked")
-        // The download can outlast the connection.
-        await hands.close()
-        hands = Hands()
-        try await connect(&hands)
-        status = "Asking Apple to approve them for this iPad…"
-        guard let request = await hands.ticketRequest(folder) else { throw FlightFault.support("request") }
-        let ticket = try await FlightAssets.ticket(for: request)
-        note("Apple approved the image")
-        status = "Installing…"
-        let result = await hands.install(folder, ticket: ticket)
-        note("install: \(result)")
-        guard result == 1 || result == 2 else { throw FlightFault.support("install \(result)") }
+        guard installed else { throw FlightFault.support("iPadOS refused both images") }
         for wait in [1.0, 3, 5] {
             try await Task.sleep(for: .seconds(wait))
             await hands.close()
@@ -232,6 +219,33 @@ import UIKit
             }
         }
         throw FlightFault.support("services missing after install")
+    }
+
+    /// False when iPadOS refused this image. Nothing is left behind then, so
+    /// another can be tried.
+    private func install(_ release: FlightAssets.Release, _ hands: inout Hands) async throws -> Bool {
+        status = "Downloading Apple’s developer tools…"
+        let folder = try await FlightAssets.prepare(release) { percent in
+            Task { @MainActor in
+                if self.outcome == .running { self.status = "Downloading Apple’s developer tools… \(percent)%" }
+            }
+        }
+        note("image \(release.version) (\(release.build)) downloaded and checked")
+        // The download can outlast the connection.
+        await hands.close()
+        hands = Hands()
+        try await connect(&hands)
+        status = "Asking Apple to approve them for this iPad…"
+        guard let request = await hands.ticketRequest(folder) else { throw FlightFault.support("request") }
+        let ticket = try await FlightAssets.ticket(for: request)
+        note("Apple approved the image")
+        status = "Installing…"
+        let result = await hands.install(folder, ticket: ticket)
+        note("install: \(result)")
+        if !Hands.refusal.isEmpty { note("iPadOS said: \(Hands.refusal)") }
+        if result == 1 || result == 2 { return true }
+        guard result <= -5 else { throw FlightFault.support("install \(result)") }
+        return false
     }
 
     private func test(_ hands: Hands) async throws {
