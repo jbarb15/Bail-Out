@@ -1,0 +1,9 @@
+files: ready
+bria: loaded in 1.6 s
+  2.0 s of sound in 1.3 s, the first after 1.1 s
+  3.5 s of sound in 1.3 s, the first after 1.0 s
+  1.8 s of sound in 0.6 s, the first after 0.4 s
+loona: loaded in 0.7 s
+  1.9 s of sound in 0.9 s, the first after 0.6 s
+  3.5 s of sound in 1.3 s, the first after 0.9 s
+  2.5 s of sound in 0.9 s, the first after 0.6 s
