@@ -47,6 +47,12 @@ func testFinder() async {
     same(names(s), ["opened Settings", "tapped Wi-Fi", "tapped Home", "typed “x” into page"])
     same(s.script.news.count, 2)
     if case .tap(let x, let y, _, _, _)? = s.body.acts.dropFirst().first { expect(abs(x - 0.15) < 0.001 && abs(y - 0.11) < 0.001) } else { expect(false) }
+    // Also after scrolling, which moves everything else.
+    s = set([.steps([.scroll(.down, share: 0.5, x: 0.5, y: 0.5), .find("Home", commits: false)]), .steps([.done("")])])
+    s.body.texts = [[spot("Home", 0.3, 0.3)]]
+    s.runner.heard("connect to the wifi at home for me")
+    await idle(s)
+    same(names(s), ["scrolled down", "tapped Home"])
     // Never there: the rest isn't done, and Claude looks.
     s = set([.steps([.find("Nowhere", commits: false), type("x")]), .steps([.done("")])])
     s.runner.heard("tap that thing over there quickly")
@@ -124,10 +130,10 @@ func testFinder() async {
     s.runner.heard("show me the second note")
     await idle(s)
     same(s.script.news.map(\.hard), [false, false, true, false, true, false])
-    s = set([.steps([.plan("Goal: x\nSteps: y"), tap("a")]), .steps([.done("")])])
+    s = set([.steps([.plan("Goal: x\nSteps: y"), type("a")]), .steps([type("b")]), .steps([.done("")])])
     s.runner.heard("why don't you write me a page about plants")
     await idle(s)
-    same(s.script.news.map(\.hard), [true, true])
+    same(s.script.news.map(\.hard), [true, true, true])
 
     // The screen that comes in by itself: Claude is asked when it has come to rest, and not later.
     s = set([.steps([.open(app: "Notes")]), .steps([.done("")])])
@@ -174,13 +180,13 @@ func testFinder() async {
     await idle(s)
     same(names(s).suffix(4), ["pressed cmd+t", "scrolled down", "scrolled down", "scrolled down"])
     // A button by its name.
-    s.body.texts = [[spot("Bluetooth", 0.1, 0.1), spot("Delete", 0.5, 0.5)]]
+    s.body.texts = [[spot("Bluetooth", 0.1, 0.1), spot("Delete page", 0.5, 0.5)]]
     s.runner.heard("tap on Bluetooth")
     await idle(s)
     same(names(s).last, "tapped Bluetooth")
     same(s.script.news.count, 0)
     // Not there, or not harmless: that is for Claude.
-    for hard in ["tap delete", "tap the blue one"] {
+    for hard in ["tap delete", "tap page", "tap the blue one"] {
         s.script.lines = [.steps([.done("")])]
         let before = s.script.news.count, acts = s.body.acts.count
         s.runner.heard(hard)

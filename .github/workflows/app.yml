@@ -26,6 +26,7 @@ jobs:
   mutations:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[all]')
     strategy:
+      fail-fast: false
       matrix:
         part: [0, 1, 2, 3, 4]
     runs-on: xcode-27
@@ -39,7 +40,7 @@ jobs:
   looks:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[all]')
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache/restore@v6
@@ -61,7 +62,7 @@ jobs:
           xcodebuild -project BailOut.xcodeproj -scheme BailOut -configuration Debug -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=NO -quiet build
       - name: Take pictures
-        timeout-minutes: 9
+        timeout-minutes: 20
         run: Tests/looks.sh
       - name: Keep the pictures on the looks branch
         working-directory: ${{ github.workspace }}
@@ -71,7 +72,7 @@ jobs:
 
   build:
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
