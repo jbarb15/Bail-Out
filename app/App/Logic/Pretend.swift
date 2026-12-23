@@ -6,6 +6,7 @@ final class PretendBrain: Brain {
     private var turns: [[Move]]
     private var count = 0
     init(_ turns: [[Move]]) { self.turns = turns }
+    func fork() -> Brain { self }
 
     static let line = "Hello from Bail-Out! It typed this line all by itself."
     static var practice: PretendBrain {
@@ -14,18 +15,17 @@ final class PretendBrain: Brain {
             [.press(Chord("cmd+n")!, times: 1, why: "new note", commits: false)],
             [.type(text: line, into: "note", enter: false, commits: false)],
             [.press(Chord("backspace")!, times: line.count, why: "delete the line I typed", commits: true)],
-            [.done("That's the practice run, and it works. You can also try: scroll down, or: open Safari.")],
+            [.done("And that's it, everything works! You can also try saying, scroll down, or, open Safari.")],
         ])
     }
     func next(_ news: News, step: @escaping (Call) -> Void) async throws -> Reply {
-        // About as long as Claude takes.
-        try await Task.sleep(for: .seconds(0.8))
         // The owner said no.
-        if news.results.contains(where: \.failed) { turns = [[.done("Okay, I left it there. That's the practice run.")]] }
+        if news.results.contains(where: \.failed) { turns = [[.done("Okay, I left it there. That's it, everything works!")]] }
         for move in turns.isEmpty ? [.done("Finished.")] : turns.removeFirst() {
             count += 1
             step(Call(id: "\(count)", name: "practice \(count)", move: .success(move)))
         }
-        return Reply(usage: Usage(), model: "practice")
+        // Turned, so that the next request isn't taken for more of this one.
+        return Reply(usage: Usage(), model: "practice", turned: true)
     }
 }

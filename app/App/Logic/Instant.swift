@@ -25,8 +25,8 @@ enum Instant {
         case "scroll up", "scroll up more": return .scroll(.up, share: 0.4, x: 0.5, y: 0.5)
         case "scroll down a little", "scroll down a bit", "scroll down a little bit": return .scroll(.down, share: 0.2, x: 0.5, y: 0.5)
         case "scroll up a little", "scroll up a bit", "scroll up a little bit": return .scroll(.up, share: 0.2, x: 0.5, y: 0.5)
-        case "page down", "next page", "scroll down a page": return .scroll(.down, share: 0.65, x: 0.5, y: 0.5)
-        case "page up", "previous page", "scroll up a page": return .scroll(.up, share: 0.65, x: 0.5, y: 0.5)
+        case "page down", "scroll down a page": return .scroll(.down, share: 0.65, x: 0.5, y: 0.5)
+        case "page up", "scroll up a page": return .scroll(.up, share: 0.65, x: 0.5, y: 0.5)
         case "undo", "undo that", "undo it": return press("cmd+z", "undo")
         case "redo", "redo that": return press("cmd+shift+z", "redo")
         default: break

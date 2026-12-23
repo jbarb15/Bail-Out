@@ -88,6 +88,66 @@ pub unsafe extern "C" fn bail_glide(device: *mut RRDevice, x1: f64, y1: f64, x2:
     unsafe { run(device, input) }
 }
 
+/// The keys that copy: everything first, if `all`. Afterwards the selection is
+/// left, so that the next typing doesn't replace what was selected.
+fn copy_steps(all: bool) -> (Vec<Step>, Vec<Step>) {
+    let mut steps = Vec::new();
+    if all {
+        steps.extend(chord_steps(&[COMMAND], 0x04, 1));
+        steps.push(Step::Wait(180));
+    }
+    steps.extend(chord_steps(&[COMMAND], 0x06, 1));
+    (steps, if all { chord_steps(&[], 0x4F, 1) } else { Vec::new() })
+}
+
+/// Text cut at a whole character, and whether anything was cut.
+fn shortened(text: &str, most: usize) -> (&str, bool) {
+    match text.char_indices().nth(most) { Some((at, _)) => (&text[..at], true), None => (text, false) }
+}
+
+/// What the app in front copies. What the owner had copied goes back afterwards.
+async fn copied(link: &mut Link, all: bool) -> Result<Option<String>, String> {
+    let mut pasteboard = PasteboardServiceClient::connect_rsd(&mut link.handle, &mut link.handshake)
+        .await.map_err(|e| format!("pasteboard service: {e:?}"))?;
+    let before = pasteboard.get(GENERAL_PASTEBOARD).await.map_err(|e| format!("pasteboard: {e:?}"))?;
+    let (steps, leave) = copy_steps(all);
+    perform(link, Input::Keys(steps)).await?;
+    let mut found = None;
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if link.stop.raised() { break; }
+        let now = pasteboard.get(GENERAL_PASTEBOARD).await.map_err(|e| format!("pasteboard: {e:?}"))?;
+        // Copying the same words again is a change too.
+        if now.change_count != before.change_count { found = now.text(); break; }
+    }
+    if !leave.is_empty() { perform(link, Input::Keys(leave)).await?; }
+    if found.is_some() {
+        if let Some(old) = before.text().filter(|old| !old.is_empty()) { let _ = pasteboard.set_text(&old, GENERAL_PASTEBOARD).await; }
+    }
+    if link.stop.raised() { return Err(STOPPED.into()); }
+    Ok(found)
+}
+
+/// The selected text of the app in front, or all of it, as {"ok":true,"text":…,"cut":…}. No "text" when nothing was copied.
+/// # Safety
+/// `device` came from rr_device_open and wasn't closed.
+#[no_mangle]
+pub unsafe extern "C" fn bail_copied(device: *mut RRDevice, all: bool, most: u32) -> *mut c_char {
+    let Some(device) = (unsafe { device.as_ref() }) else { return std::ptr::null_mut() };
+    let result = with_room(|| {
+        let mut link = device.link.lock().unwrap_or_else(|e| e.into_inner());
+        if link.stop.raised() { return Err(STOPPED.to_string()); }
+        device.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(8), copied(&mut link, all)).await.unwrap_or_else(|_| Err("copying timed out".into()))
+        })
+    });
+    c_string(match result {
+        Ok(Some(text)) => { let (text, cut) = shortened(&text, most as usize); format!("{{\"ok\":true,\"text\":{},\"cut\":{cut}}}", quoted(text)) }
+        Ok(None) => "{\"ok\":true}".to_string(),
+        Err(why) => failure(&why),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,6 +174,22 @@ mod tests {
         }
         assert!(down.is_empty() && pressed == 3);
         assert!(matches!(steps.last(), Some(Step::Key(COMMAND, ButtonState::Up))));
+    }
+
+    #[test]
+    fn copying_everything_leaves_the_selection() {
+        let keys = |steps: &[Step]| steps.iter().filter_map(|s| if let Step::Key(k, ButtonState::Down) = s { Some(*k) } else { None }).collect::<Vec<_>>();
+        let (steps, leave) = copy_steps(true);
+        assert_eq!((keys(&steps), keys(&leave)), (vec![COMMAND, 0x04, COMMAND, 0x06], vec![0x4F]));
+        let (steps, leave) = copy_steps(false);
+        assert_eq!((keys(&steps), keys(&leave)), (vec![COMMAND, 0x06], vec![]));
+    }
+
+    #[test]
+    fn long_text_is_cut_between_characters() {
+        assert_eq!(shortened("héé", 2), ("hé", true));
+        assert_eq!(shortened("héé", 3), ("héé", false));
+        assert_eq!(shortened("", 0), ("", false));
     }
 
     #[test]

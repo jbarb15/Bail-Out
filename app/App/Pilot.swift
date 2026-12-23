@@ -15,7 +15,13 @@ import UIKit
     @Published private(set) var log = [String]()
     /// Covers the screen while a tap is measured.
     @Published private(set) var measuring = false
-    @Published var smarter: Bool { didSet { memory.set(smarter, forKey: "smarter") } }
+    /// What it is after, during a longer job.
+    @Published private(set) var goal: String?
+    @Published var level: Level { didSet { memory.set(level.rawValue, forKey: "level") } }
+    @Published var speaker: String { didSet { memory.set(speaker, forKey: "voice") } }
+    /// What the owner asked it to remember. Shown in Settings.
+    @Published private(set) var facts: [String] { didSet { memory.set(facts, forKey: "facts") } }
+    let voices = VoiceStore()
 
     let session = Session()
     private let memory = UserDefaults.standard
@@ -27,11 +33,15 @@ import UIKit
     private var landing: CheckedContinuation<CGPoint?, Never>?
     private var began = Date()
     private var lastWord = Date()
+    /// Kept between sessions, because it takes a moment to load.
+    private var tongue: (name: String, tongue: Tongue)?
     /// Raised at each Start and End.
     private var round = 0
 
     init() {
-        smarter = memory.bool(forKey: "smarter")
+        level = Level(rawValue: memory.string(forKey: "level") ?? "") ?? .smart
+        speaker = memory.string(forKey: "voice") ?? VoiceStore.voices[0].0
+        facts = memory.stringArray(forKey: "facts") ?? []
         purse = Purse(limit: memory.object(forKey: "limit") as? Double ?? 0.5, spent: memory.double(forKey: "spent"), day: memory.string(forKey: "day") ?? "")
         purse.turn(to: Purse.today())
         session.onNote = { [weak self] in self?.note($0) }
@@ -46,13 +56,50 @@ import UIKit
         guard !look.isEmpty else { return }
         session.pose(paired: look != "setup")
         switch look {
-        case "live": stage = .on; heard = "Make a page called Biology notes"; state = .working("Typing"); hasKey = true
-        case "asking": stage = .on; heard = "Send it to my teacher"; state = .asking("Say yes to confirm: Send.")
+        case "live": stage = .on; heard = "Make a page called Biology notes"; state = .working("Typing"); goal = "A clear page of biology notes for Friday’s quiz"; hasKey = true
+        case "asking": stage = .on; heard = "Send it to my teacher"; state = .asking("I’m about to tap “Send”. Is that okay?")
         case "trouble": problem = FlightFault.noLanding.message
+        case "settings": facts = ["Their biology teacher is Ms. Lee.", "They like short bullet points in their notes."]; hasKey = true
+        case "voice": Task { await sayAloud() }
         default: break
         }
     }
+    /// Gets the voice and writes what it says into a file, so that it can be checked.
+    private func sayAloud() async {
+        let place = URL.documentsDirectory
+        var lines = [String]()
+        await voices.load(anyNetwork: true)
+        while case .loading = voices.state { try? await Task.sleep(for: .seconds(0.2)) }
+        lines.append("files: \(voices.state)")
+        for (name, _) in VoiceStore.voices {
+            let began = Date()
+            guard let tongue = await Task.detached(operation: { Tongue(VoiceStore.folder, voice: name) }).value else { lines.append("\(name): no voice"); continue }
+            lines.append(String(format: "\(name): loaded in %.1f s", Date().timeIntervalSince(began)))
+            var all = [Float]()
+            for piece in Lines.pieces("Okay, your biology page is ready. I put the quiz topics first, since that's on Friday. Want me to add some practice questions?") {
+                let start = Date(), from = all.count
+                var first: Double?
+                await tongue.speak(piece) { part in
+                    first = first ?? Date().timeIntervalSince(start)
+                    all += part
+                    return true
+                }
+                lines.append(String(format: "  %.1f s of sound in %.1f s, the first after %.1f s", Double(all.count - from) / Tongue.rate, Date().timeIntervalSince(start), first ?? -1))
+            }
+            try? Wave.file(all.map { Int16(max(-1, min(1, $0)) * 32_000) }, rate: UInt32(Tongue.rate)).write(to: place.appending(path: "voice-\(name).wav"))
+        }
+        try? lines.joined(separator: "\n").write(to: place.appending(path: "voice.txt"), atomically: true, encoding: .utf8)
+    }
     #endif
+
+    // MARK: What it remembers
+
+    private func learn(_ fact: String) {
+        guard !facts.contains(fact) else { return }
+        facts = (facts + [fact]).suffix(50)
+        note("something to remember")
+    }
+    func forgetFacts(at places: IndexSet) { facts = facts.enumerated().filter { !places.contains($0.offset) }.map(\.element) }
 
     // MARK: Settings
 
@@ -67,7 +114,7 @@ import UIKit
         hasKey = true
         // Nothing else on this iPad needs it.
         UIPasteboard.general.items = []
-        return await Anthropic { KeyStore.read() }.check(Claude.quick).map { $0 == .offline ? "Saved. It couldn't be checked, because Claude can't be reached right now." : $0.spoken }
+        return await Anthropic { KeyStore.read() }.check(level.model).map { $0 == .offline ? "Saved. It couldn't be checked, because Claude can't be reached right now." : $0.spoken }
     }
     func removeKey() { KeyStore.clear(); hasKey = false }
 
@@ -89,7 +136,7 @@ import UIKit
         uname(&system)
         let model = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         return (["Bail-Out report. It has times and faults, but nothing you said or typed.",
-                 "\(model), iPadOS \(UIDevice.current.systemVersion), build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"), \(hasKey ? smarter ? "Sonnet" : "Haiku" : "practice")"] + log).joined(separator: "\n")
+                 "\(model), iPadOS \(UIDevice.current.systemVersion), build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"), \(hasKey ? level.name : "practice")"] + log).joined(separator: "\n")
     }
 
     // MARK: Start and End
@@ -117,7 +164,7 @@ import UIKit
 
     private func begin(_ mine: Int, _ installing: Bool) async throws {
         note("sound: \(Awake.start(microphone: true) ? "ok" : "FAILED")")
-        let key = hasKey, model = smarter ? Claude.smart : Claude.quick
+        let key = hasKey, model = level.model
         let post = Anthropic { KeyStore.read() }
         async let trouble: BrainFault? = key ? post.check(model) : nil
 
@@ -131,6 +178,7 @@ import UIKit
             throw FlightFault.noSpeech
         }
         guard round == mine else { return }
+        async let mouth = loadTongue()
 
         stage = .starting("Connecting to the iPad…")
         guard let hands = try await session.connect(installingImage: installing) else {
@@ -149,9 +197,10 @@ import UIKit
         if let trouble = await trouble { throw FlightFault.brain(trouble) }
         guard round == mine else { return }
 
-        let voice = Voice()
+        let voice = Voice(ears: ears, tongue: await mouth)
+        voice.onNote = { [weak self] in self?.note($0) }
         self.voice = voice
-        voice.onTalk = { [weak ears] _ in ears?.forget() }
+        guard round == mine else { return }
         var practiced = false
         let runner = Runner(model: model, brain: {
             if key { return Claude(model: model, post: post) }
@@ -161,15 +210,35 @@ import UIKit
         runner.onState = { [weak self] in self?.state = $0 }
         runner.onPurse = { [weak self] in self?.saw($0) }
         runner.onNote = { [weak self] in self?.note($0) }
+        runner.onPlan = { [weak self] in self?.goal = $0 }
+        runner.onFact = { [weak self] in self?.learn($0) }
+        runner.facts = { [weak self] in self?.facts ?? [] }
         self.runner = runner
         stage = .on
         lastWord = Date()
         note("ready")
         listening = Task { await listen(mine, ears, voice, runner) }
-        if key { await voice.say("I'm listening.") } else {
-            await voice.say("Practice run. I'll open Notes, write a line, and ask you something.")
+        if key { await voice.say(["Hey, I'm here. What are we doing?", "Hi! What do you need?", "Okay, I'm listening."].randomElement()!) } else {
+            await voice.say("Hi! This is just a practice run, so I'm not thinking yet. I'll open Notes, write a line, and then ask you something.")
             if round == mine { runner.heard("practice run") }
         }
+    }
+
+    /// The neural voice, if its files are there. Otherwise Apple's.
+    private func loadTongue() async -> Tongue? {
+        guard voices.state == .ready else { note("voice: Apple's"); return nil }
+        if let tongue, tongue.name == speaker { return tongue.tongue }
+        let name = speaker
+        tongue = nil
+        let next = await Task.detached(priority: .userInitiated) { () -> Tongue? in
+            let tongue = Tongue(VoiceStore.folder, voice: name)
+            // The first words take longest, so they are said to nobody.
+            await tongue?.speak("Okay.") { _ in true }
+            return tongue
+        }.value
+        note("voice: \(next == nil ? "couldn't be loaded" : name)")
+        tongue = next.map { (name, $0) }
+        return next
     }
 
     /// Ends the session. Safe to call at any time.
@@ -194,16 +263,17 @@ import UIKit
         Awake.stop()
         note("ended")
         state = .idle
+        goal = nil
         stage = .off
     }
 
     // MARK: Listening
 
     private func listen(_ mine: Int, _ ears: Ears, _ voice: Voice, _ runner: Runner) async {
-        var cutter = Cutter(), last = "", deaf = 0
+        var cutter = Cutter(), last = "", deaf = 0, floor = Floor(), spoke = false, skip = 0
         while round == mine, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(40))
-            let now = ears.now, clock = ProcessInfo.processInfo.systemUptime
+            var now = ears.now; let clock = ProcessInfo.processInfo.systemUptime
             if !now.alive {
                 // About every two seconds.
                 deaf += 1
@@ -214,12 +284,29 @@ import UIKit
                 }
             } else { deaf = 0 }
 
-            if let line = voice.line {
-                if Echo.interrupts(now.words, saying: line) { ears.forget(); runner.stop(); voice.hush() }
-                cutter.clear()
+            switch floor.tick(at: clock, line: voice.line, words: now.words, burst: now.burst, quiet: now.quiet) {
+            case .hold(let from):
+                ears.forget(since: from)
+                voice.pause(true)
                 last = ""
+                spoke = true
                 continue
+            case .resume:
+                ears.falseAlarm()
+                voice.pause(false)
+                continue
+            case .yield(let count):
+                note("the owner cut in")
+                voice.hush()
+                spoke = false
+                skip = count
+                cutter.clear()
+            case .none:
+                if voice.line != nil { spoke = true; cutter.clear(); last = ""; continue }
+                // It has just finished. What was heard until now was its own voice.
+                if spoke { spoke = false; ears.forget(since: clock - 0.25); last = ""; continue }
             }
+            if skip > 0 { now.words = Echo.skip(skip, now.words) }
             if now.words != last {
                 last = now.words
                 lastWord = Date()
@@ -230,6 +317,7 @@ import UIKit
                     note("heard stop after other words")
                     runner.stop()
                     ears.forget()
+                    skip = 0
                     cutter.clear()
                     last = ""
                     continue
@@ -242,20 +330,23 @@ import UIKit
             case .maybe(let words): runner.guess(Self.request(words))
             case .sure(let words):
                 ears.forget()
+                skip = 0
                 last = ""
                 let asked = Self.request(words)
                 if Words.isGoodbye(words) || Words.isGoodbye(asked) {
                     note("told to end")
                     return await end(nil, saying: "Goodbye.")
                 }
-                guard !asked.isEmpty else { voice.heard(); continue }
+                guard !asked.isEmpty else { runner.listened(); voice.heard(); continue }
                 heard = words
                 note("heard \(Words.pieces(words).count) words, \(String(format: "%.1f", clock - now.quiet > 0 ? now.quiet : 0)) s after the last sound")
                 if runner.state == .idle || runner.early { voice.heard() }
                 runner.heard(asked)
             case .stop, nil: break
             }
-            if !cutter.open, last != "", Words.isStop(last) { ears.forget(); last = "" }
+            if !cutter.open, last != "", Words.isStop(last) { ears.forget(); skip = 0; last = "" }
+            // Nothing is being said after all, so the work goes on.
+            if !cutter.open { runner.listened() }
             if runner.state == .idle, Date().timeIntervalSince(lastWord) > 1800 {
                 note("half an hour of silence")
                 return await end(nil, saying: "I'll stop listening now.")

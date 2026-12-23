@@ -35,7 +35,7 @@ import UIKit
                 let pid = await front
                 times.append(Int(Date().timeIntervalSince(began) * 1000))
                 wide = small.width > small.height
-                return Picture(jpeg: small.jpeg, width: small.width, height: small.height, thumb: small.thumb, app: pid.flatMap { apps[$0] }, front: pid)
+                return Picture(jpeg: small.jpeg, width: small.width, height: small.height, thumb: small.thumb, app: pid.flatMap { apps[$0] }, full: png, front: pid)
             }
             _ = await front
             try Task.checkCancellation()
@@ -44,6 +44,23 @@ import UIKit
             if attempt == 0 { try await again() }
         }
         throw Snag(words: "no picture")
+    }
+    func closer(_ picture: Picture, x: Double, y: Double, width: Double, height: Double) async -> Data? {
+        guard let png = picture.full else { return nil }
+        return await Task.detached(priority: .userInitiated) { Shot.closer(png, CGRect(x: x, y: y, width: width, height: height)) }.value
+    }
+    /// About 5,000 words.
+    private static let most = 30_000
+    func words(all: Bool) async throws -> String {
+        let answer = await hands.copied(all: all, most: Self.most, hold: hands.leash.hold())
+        guard answer.ok else {
+            onNote?("not copied: \(answer.why.prefix(160))")
+            if answer.why.hasPrefix("stopped") { throw Snag(words: "The owner stopped it.") }
+            if !answer.why.hasPrefix("copying") { try await again() }
+            throw Snag(words: "The text couldn't be copied. Scroll and look instead.")
+        }
+        guard let text = answer.text, !text.isEmpty else { throw Snag(words: "Nothing could be copied here. Tap in the text first, or scroll and look instead.") }
+        return answer.cut ? text + "\n[It goes on, but this is all that fits.]" : text
     }
     func front() async -> Int32? {
         if UIApplication.shared.applicationState == .active { return getpid() }
@@ -90,7 +107,7 @@ import UIKit
             answer = chord.key == "home" ? await hands.home(hold: hold) : await hands.chord(chord.name, times: times, hold: hold)
         case .open(let app):
             answer = try await open(app, hold)
-        case .look, .ask, .done, .ignore: return
+        case .look, .zoom, .read, .say, .plan, .remember, .ask, .done, .ignore: return
         }
         guard !answer.ok else {
             onNote?("done in \(Int(Date().timeIntervalSince(began) * 1000)) ms")

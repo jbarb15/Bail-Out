@@ -12,6 +12,13 @@ enum Move: Equatable {
     case press(Chord, times: Int, why: String, commits: Bool)
     case open(app: String)
     case look(seconds: Double)
+    /// A closer look at a part of the picture, 0…1.
+    case zoom(x: Double, y: Double, width: Double, height: Double)
+    /// The words of the page, or only the chosen ones.
+    case read(all: Bool)
+    case say(String)
+    case plan(String)
+    case remember(String)
     case ask(String)
     case done(String)
     case ignore
@@ -27,6 +34,11 @@ enum Move: Equatable {
         case .press(let chord, let n, _, _): return "pressed \(chord.name)\(n > 1 ? " \(n) times" : "")"
         case .open(let app): return "opened \(app)"
         case .look: return "waited"
+        case .zoom: return "looked closer"
+        case .read(let all): return all ? "read all of the text" : "read the selected text"
+        case .say(let words): return "said: \(words)"
+        case .plan: return "made a plan"
+        case .remember(let fact): return "saved for later: \(fact)"
         case .ask(let words): return "asked: \(words)"
         case .done(let words): return "said: \(words)"
         case .ignore: return "ignored it"
@@ -35,11 +47,11 @@ enum Move: Equatable {
     /// The app or page may be another one afterwards.
     var leaps: Bool {
         switch self {
-        case .open, .scroll, .drag, .hold, .look: return true
+        case .open, .scroll, .drag, .hold, .look, .zoom, .read: return true
         case .type(_, _, let enter, _): return enter
         // Other keys are mostly made for typing next. A tap after one is checked against a new picture.
         case .press(let chord, _, _, _): return chord.key == "home"
-        case .tap, .ask, .done, .ignore: return false
+        case .tap, .say, .plan, .remember, .ask, .done, .ignore: return false
         }
     }
     /// Needs the place it was aimed at to be where the picture showed it.
@@ -65,7 +77,18 @@ enum Move: Equatable {
         case .type(_, _, let enter, _): return enter ? 0.6 : 0.15
         case .press(let chord, _, _, _): return chord.leaps ? 0.45 : 0.15
         case .look(let seconds): return seconds
-        case .ask, .done, .ignore: return 0
+        case .read: return 0.1
+        case .zoom, .say, .plan, .remember, .ask, .done, .ignore: return 0
+        }
+    }
+    /// The screen may go on moving for a while, so it has to come to rest first.
+    var stirs: Bool {
+        switch self {
+        case .open, .scroll, .drag, .hold: return true
+        case .tap: return !keypad
+        case .type(_, _, let enter, _): return enter
+        case .press(let chord, _, _, _): return chord.leaps
+        default: return false
         }
     }
 }
@@ -147,8 +170,17 @@ enum Tools {
             let app = text("name", 60)
             return app.isEmpty ? no("Give the app's name.") : .success(.open(app: app))
         case "look": return .success(.look(seconds: min(max(number("seconds") ?? 1, 0.3), 5)))
+        case "zoom":
+            guard let p = place("x", "y"), let w = number("width"), let h = number("height"), w >= 20, h >= 20 else { return no("x and y are the top left corner of the part, in pixels, and width and height at least 20.") }
+            return .success(.zoom(x: p.0, y: p.1, width: min(w / Double(width), 1 - p.0), height: min(h / Double(height), 1 - p.1)))
+        case "read_text":
+            guard let all = ["all": true, "selection": false][text("what")] else { return no("what is all or selection.") }
+            return .success(.read(all: all))
+        case "say": return text("words").isEmpty ? no("There were no words.") : .success(.say(text("words")))
+        case "plan": return text("goal").isEmpty ? no("Say what the goal is.") : .success(.plan("Goal: \(text("goal", 400))\nSteps: \(text("steps", 2000))"))
+        case "remember": return text("fact").isEmpty ? no("There was nothing to remember.") : .success(.remember(text("fact", 200)))
         case "ask": return text("question").isEmpty ? no("There was no question.") : .success(.ask(text("question", 400)))
-        case "done": return .success(.done(text("say", 600)))
+        case "done": return .success(.done(text("say", 1500)))
         case "ignore": return .success(.ignore)
         default: return no("There is no such tool.")
         }
@@ -166,6 +198,9 @@ enum Tools {
              "input_schema": ["type": "object", "properties": .map(fields), "required": .list(needs.map(JSON.text)), "additionalProperties": false]]
         }
         return JSON.list([
+            tool("plan", "For longer jobs: what the owner really wants to have in the end, and how to get there. You keep it when older pictures are gone. Call it again when it changes.",
+                 [("goal", words("the result the owner is after, with what a good one looks like")), ("steps", words("the steps left, and anything found out on the way that is still needed"))], ["goal", "steps"]),
+            tool("say", "Say something out loud while you go on working.", [("words", words("at most ten words, the way a friend would say it"))], ["words"]),
             tool("tap", "Tap the center of one thing on the newest picture.",
                  [("target", words("what it is, by the words on it")), ("x", x), ("y", y), ("times", whole("2 for a double tap, 3 to select a paragraph")), ("commits", commits)],
                  ["target", "x", "y", "commits"]),
@@ -182,9 +217,14 @@ enum Tools {
             tool("hold", "Touch and hold one thing, for its menu.", [("target", words("what it is")), ("x", x), ("y", y)], ["target", "x", "y"]),
             tool("drag", "Move something, or drag a slider or the end of a text selection.",
                  [("target", words("what you are moving")), ("from_x", x), ("from_y", y), ("to_x", x), ("to_y", y)], ["target", "from_x", "from_y", "to_x", "to_y"]),
+            tool("zoom", "Get a part of the newest picture enlarged, for small or unclear text. Places for taps are still counted on the whole picture.",
+                 [("x", whole("left edge of the part")), ("y", whole("top edge of the part")), ("width", whole("its width in pixels")), ("height", whole("its height in pixels"))], ["x", "y", "width", "height"]),
+            tool("read_text", "Get the words themselves from the app in front, also those further down. For articles, documents and long pages. For all, tap in the text of a document first if it has no cursor.",
+                 [("what", pick(["all", "selection"], "the whole page or document, or what is selected now"))], ["what"]),
             tool("look", "Wait for something that is still loading, then get a new picture.", [("seconds", ["type": "number", "description": "0.3 to 5"])], ["seconds"]),
-            tool("ask", "Ask the owner something only they can decide. They answer by voice. Never use it to get permission for a step: commits does that.", [("question", words("one short question"))], ["question"]),
-            tool("done", "The request is finished, or can't be done. This is said out loud.", [("say", words("the result in at most twelve words, or the answer to their question"))], ["say"]),
+            tool("remember", "Keep something the owner told you, for all later days. The owner can see and delete these in Settings.", [("fact", words("one short sentence, such as: Their biology teacher is Ms. Lee."))], ["fact"]),
+            tool("ask", "Ask the owner something only they can decide. They answer by voice. Never use it to get permission for a step: commits does that.", [("question", words("one short question, with your suggestion in it"))], ["question"]),
+            tool("done", "The request is finished, or can't be done. This is said out loud.", [("say", words("what a friend would say now: the result in a short sentence, or the full answer to their question. Empty if there is nothing worth saying"))], ["say"]),
             tool("ignore", "The words weren't meant for you: a conversation in the room, a video, half a thought.", [], []),
         ]).text
     }()

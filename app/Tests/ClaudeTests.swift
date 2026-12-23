@@ -44,7 +44,7 @@ func shot(_ gray: UInt8 = 200, app: String? = nil, front: Int32? = 7) -> Picture
 
 func testClaude() async throws {
     let tap = SSE.tool("toolu_1", "tap", #"{"target": "Bo"#, #"ld", "y": 410,"#, #" "x": 590, "commits": false}"#)
-    func ask(_ answers: [FakePost.Answer], model: String = Claude.quick, news: News = News(opening: "hi", picture: shot())) async -> (post: FakePost, calls: [Call], reply: Result<Reply, Error>) {
+    func ask(_ answers: [FakePost.Answer], model: String = Level.fast.model, news: News = News(opening: "hi", picture: shot())) async -> (post: FakePost, calls: [Call], reply: Result<Reply, Error>) {
         let post = FakePost(answers)
         var calls = [Call]()
         let claude = Claude(model: model, post: post, pause: { _ in })
@@ -56,7 +56,7 @@ func testClaude() async throws {
     // Two requests of one conversation.
     let post = FakePost([.ok(SSE.answer([SSE.thought, tap, SSE.tool("toolu_2", "press", #"{"keys":"cmd+b","effect":"bold","commits":false}"#)])),
                          .ok(SSE.answer([SSE.tool("toolu_3", "done", #"{"say":"It's bold."}"#)]))])
-    let claude = Claude(model: Claude.quick, post: post)
+    let claude = Claude(model: Level.fast.model, post: post)
     var calls = [Call]()
     let reply = try await claude.next(News(opening: "Make it “bold”\nplease", picture: shot())) { calls.append($0) }
     same(calls.map(\.id), ["toolu_1", "toolu_2"])
@@ -66,12 +66,12 @@ func testClaude() async throws {
     _ = try await claude.next(News(results: [Outcome(id: "toolu_1", text: "Done.", failed: false), Outcome(id: "toolu_2", text: "No.", failed: true)], words: ["and red"], picture: shot(9))) { calls.append($0) }
     let first = object(post.sent[0]), second = object(post.sent[1])
     same(first["model"] as? String, "claude-haiku-5-5")
-    same(first["max_tokens"] as? Int, 4096)
+    same(first["max_tokens"] as? Int, 8192)
     same(first["stream"] as? Bool, true)
     same((first["output_config"] as? [String: String])?["effort"], "low")
     same((first["cache_control"] as? [String: String])?["type"], "ephemeral")
     expect(first["temperature"] == nil && first["tool_choice"] == nil && first["fallbacks"] == nil && post.betas[0] == nil)
-    same((first["tools"] as? [Any])?.count, 11)
+    same((first["tools"] as? [Any])?.count, 16)
     let one = first["messages"] as! [[String: Any]], two = second["messages"] as! [[String: Any]]
     same(one.count, 1)
     same(two.map { $0["role"] as! String }, ["user", "assistant", "user"])
@@ -89,13 +89,34 @@ func testClaude() async throws {
     same((content[4]["source"] as? [String: String])?["data"], Data([1, 2, 3, 9]).base64EncodedString())
     same(((one[0]["content"] as! [[String: Any]])[0])["text"] as? String, "Make it “bold”\nplease")
 
+    // A copy goes on by itself, and the first one knows nothing of it.
+    let twoPost = FakePost((0..<3).map { _ in .ok(SSE.answer([tap])) })
+    let root = Claude(model: Level.fast.model, post: twoPost)
+    let rootReply = try await root.next(News(opening: "one", picture: shot())) { _ in }
+    same(rootReply.calls, ["toolu_1"])
+    let branch = root.fork()
+    let owed = [Outcome(id: "toolu_1", text: "Part.", failed: false, closer: Data([5, 6]))]
+    _ = try await branch.next(News(opening: "two", results: owed, picture: shot())) { _ in }
+    _ = try await root.next(News(opening: "three", results: owed, picture: shot())) { _ in }
+    let late = String(decoding: twoPost.sent[2], as: UTF8.self)
+    expect(late.contains("three") && !late.contains("two"))
+    same((object(twoPost.sent[2])["messages"] as? [Any])?.count, 3)
+    // A closer look comes as a picture inside the result.
+    let mixed = (((object(twoPost.sent[1])["messages"] as! [[String: Any]])[2])["content"] as! [[String: Any]])
+    same(mixed.map { $0["type"] as! String }, ["tool_result", "text", "image"])
+    let inside = mixed[0]["content"] as? [[String: Any]]
+    same(inside?.map { $0["type"] as! String }, ["text", "image"])
+    same((inside?[1]["source"] as? [String: String])?["data"], Data([5, 6]).base64EncodedString())
+
     // Sonnet has another model behind it.
-    let smart = await ask([.ok(SSE.answer([tap], model: "claude-sonnet-5-6"))], model: Claude.smart)
+    let smart = await ask([.ok(SSE.answer([tap], model: "claude-sonnet-5-6"))], model: Level.smart.model)
     let body = object(smart.post.sent[0])
     same(body["fallbacks"] as? String, "default")
     same((body["output_config"] as? [String: String])?["effort"], "medium")
     same(smart.post.betas[0], "server-side-fallback-2026-07-01")
-    let turned = await ask([.ok(SSE.answer([[#"{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}}"#], tap], model: "claude-sonnet-5"))], model: Claude.smart)
+    let smartest = object(await ask([.ok(SSE.answer([tap], model: "claude-opus-5-6"))], model: Level.smartest.model).post.sent[0])
+    expect(smartest["model"] as? String == "claude-opus-5-6" && smartest["fallbacks"] as? String == "default")
+    let turned = await ask([.ok(SSE.answer([[#"{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}}"#], tap], model: "claude-sonnet-5"))], model: Level.smart.model)
     expect((try? turned.reply.get().turned) == true)
 
     // What doesn't fit is handed over as refused, with a reason.
@@ -146,12 +167,12 @@ extension BrainFault {
 func testNetwork(_ port: String) async throws {
     let base = URL(string: "http://127.0.0.1:\(port)")!
     let good = Anthropic(base: base) { "sk-test" }, bad = Anthropic(base: base) { "wrong" }, none = Anthropic(base: base) { nil }
-    same(await good.check(Claude.quick), nil)
-    same(await bad.check(Claude.quick), .key)
-    same(await none.check(Claude.quick), .key)
+    same(await good.check(Level.fast.model), nil)
+    same(await bad.check(Level.fast.model), .key)
+    same(await none.check(Level.fast.model), .key)
     same(await good.check("claude-none"), .model)
     // The first step arrives long before the answer ends.
-    let claude = Claude(model: Claude.quick, post: good)
+    let claude = Claude(model: Level.fast.model, post: good)
     let began = Date()
     var times = [Double](), names = [String]()
     let reply = try await claude.next(News(opening: "slow", picture: shot())) { times.append(Date().timeIntervalSince(began)); names.append($0.name) }
@@ -161,7 +182,7 @@ func testNetwork(_ port: String) async throws {
     // The server checks the second request against the first.
     _ = try await claude.next(News(results: [Outcome(id: "t1", text: "Done.", failed: false), Outcome(id: "t2", text: "Done.", failed: false)], picture: shot())) { _ in }
     // Cancelled in the middle: over at once.
-    let mind = Claude(model: Claude.quick, post: good)
+    let mind = Claude(model: Level.fast.model, post: good)
     let task = Task { try await mind.next(News(opening: "slow", picture: shot())) { _ in } }
     try await Task.sleep(for: .seconds(0.3))
     let cut = Date()
@@ -170,6 +191,6 @@ func testNetwork(_ port: String) async throws {
     do { _ = try await task.value } catch is CancellationError { cancelled = true } catch { expect(false, "\(error)") }
     expect(cancelled && Date().timeIntervalSince(cut) < 0.3)
     // Nobody there.
-    let nobody = Claude(model: Claude.quick, post: Anthropic(base: URL(string: "http://127.0.0.1:9")!) { "sk-test" }, pause: { _ in })
+    let nobody = Claude(model: Level.fast.model, post: Anthropic(base: URL(string: "http://127.0.0.1:9")!) { "sk-test" }, pause: { _ in })
     do { _ = try await nobody.next(News(opening: "hi", picture: shot())) { _ in }; expect(false) } catch { same(error as? BrainFault, .offline) }
 }

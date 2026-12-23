@@ -3,6 +3,7 @@ import SwiftUI
 struct Settings: View {
     @ObservedObject var pilot: Pilot
     @ObservedObject var session: Session
+    @ObservedObject var voices: VoiceStore
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
     @State private var saving = false
@@ -36,16 +37,40 @@ struct Settings: View {
                     Text("Only paste it here, never into a chat. It is sent to Anthropic with each request and to nobody else. Bail-Out never shows it again.")
                 }
                 Section {
-                    Toggle("Smarter", isOn: $pilot.smarter)
-                } footer: {
-                    Text("Off uses Claude Haiku, which is quick and costs very little. On uses Claude Sonnet, which is better at long or tricky jobs, but slower and about 20 times the price.")
+                    Picker("How smart", selection: $pilot.level) {
+                        ForEach(Level.allCases, id: \.self) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } header: { Text("How smart") } footer: {
+                    Text("**Smart** (Claude Sonnet) is right for nearly everything. **Smartest** (Claude Opus) thinks hardest and costs about twice as much. **Fast** (Claude Haiku) costs very little, but misses more of what you mean.")
+                }
+                Section {
+                    switch voices.state {
+                    case .ready:
+                        Picker("Voice", selection: $pilot.speaker) {
+                            ForEach(VoiceStore.voices, id: \.0) { Text($0.1).tag($0.0) }
+                        }
+                    case .loading(let share): ProgressView(value: share) { Text("Getting the natural voice…") }
+                    case .missing, .failed:
+                        if case .failed(let why) = voices.state { Text(why) }
+                        Button("Download the natural voice") { Task { await voices.load(anyNetwork: true) } }
+                    }
+                } header: { Text("Voice") } footer: {
+                    Text("The natural voice is a free download of about 100 MB, once. It runs on this iPad, so nothing it says is sent anywhere. Until it’s here, Bail-Out uses Apple’s voice.")
+                }
+                if !pilot.facts.isEmpty {
+                    Section {
+                        ForEach(pilot.facts, id: \.self) { Text($0) }.onDelete { pilot.forgetFacts(at: $0) }
+                    } header: { Text("What it remembers") } footer: {
+                        Text("Things you told it about yourself. They are kept on this iPad and go to Claude with your requests. Swipe one to the left to delete it.")
+                    }
                 }
                 Section {
                     Stepper(value: Binding(get: { pilot.purse.limit }, set: { pilot.setLimit($0) }), in: 0.25...10, step: 0.25) {
                         LabeledContent("Daily limit") { Text(pilot.purse.limit, format: .currency(code: "USD")).monospacedDigit() }
                     }
                     LabeledContent("Spent today") { Text(pilot.purse.spent, format: .currency(code: "USD").precision(.fractionLength(2...4))).monospacedDigit() }
-                } footer: { Text("Bail-Out stops asking Claude at the limit. The spending is an estimate. The Claude Console has the exact amount.") }
+                } footer: { Text("Bail-Out stops asking Claude when it gets there. The last answer can go a few cents over. The spending is an estimate. The Claude Console has the exact amount.") }
                 Section {
                     Button(copied ? "Copied" : "Copy report") { UIPasteboard.general.string = pilot.report; copied = true }
                 } footer: { Text("The report has times and faults, but nothing you said or typed. Send it to Claude when something goes wrong.") }

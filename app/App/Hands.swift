@@ -109,7 +109,10 @@ final class Hands: @unchecked Sendable {
         var pid: Int32?
         var error: String?
         var reason: String?
-        enum CodingKeys: CodingKey { case ok, pid, error, reason }
+        /// Only for `copied`.
+        var text: String?
+        var cut = false
+        enum CodingKeys: CodingKey { case ok, pid, error, reason, text, cut }
         init(why: String) { error = why }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -117,6 +120,8 @@ final class Hands: @unchecked Sendable {
             pid = try c.decodeIfPresent(Int32.self, forKey: .pid)
             error = try c.decodeIfPresent(String.self, forKey: .error)
             reason = try c.decodeIfPresent(String.self, forKey: .reason)
+            text = try c.decodeIfPresent(String.self, forKey: .text)
+            cut = try c.decodeIfPresent(Bool.self, forKey: .cut) ?? false
         }
         var why: String { error ?? reason ?? (ok ? "ok" : "no reason given") }
     }
@@ -177,6 +182,8 @@ final class Hands: @unchecked Sendable {
     func type(_ text: String, hold: Int) async -> Answer { await act(hold) { rr_device_type($0, text) } }
     /// Any text, through the clipboard.
     func paste(_ text: String, hold: Int) async -> Answer { await act(hold) { rr_device_paste($0, text) } }
+    /// The selected text of the app in front, or all of its text.
+    func copied(all: Bool, most: Int, hold: Int) async -> Answer { await act(hold) { bail_copied($0, all, UInt32(most)) } }
     func launch(_ bundle: String, hold: Int) async -> Answer { await act(hold) { rr_device_activate($0, bundle) } }
     /// The process in front.
     func front() async -> Answer {

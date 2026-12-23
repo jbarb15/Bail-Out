@@ -46,6 +46,13 @@ targets:
       - sdk: Security.framework
       - framework: libroamrun_device.a
         embed: false
+      # The neural voice. Fetched by Tests/fetch.sh.
+      - framework: Voice/sherpa-onnx.xcframework
+        embed: false
+      - framework: Voice/onnxruntime.xcframework
+        embed: false
+      - sdk: libc++.tbd
+      - sdk: libbz2.tbd
 schemes:
   BailOut:
     build:

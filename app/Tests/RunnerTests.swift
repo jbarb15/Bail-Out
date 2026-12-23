@@ -23,14 +23,27 @@ import Foundation
         acts.append(move)
         if slow > 0 { try? await Task.sleep(for: .seconds(slow)) }
     }
+    var text = "All the words.", closer: Data? = Data([7])
+    nonisolated func closer(_ picture: Picture, x: Double, y: Double, width: Double, height: Double) async -> Data? { await closer }
+    nonisolated func words(all: Bool) async throws -> String { try await copy(all) }
+    func copy(_ all: Bool) async throws -> String {
+        acts.append(.read(all: all))
+        if text.isEmpty { throw Snag(words: "nothing there") }
+        return text
+    }
     nonisolated func halt() { Task { @MainActor in halts += 1 } }
     nonisolated func rest(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds / 50)) }
 }
 @MainActor final class FakeSpeaker: Speaker {
     var said = [String]()
     nonisolated func say(_ line: String) async { await note(line) }
-    func note(_ line: String) { said.append(line) }
-    nonisolated func hush() {}
+    func note(_ line: String) async {
+        said.append(line)
+        if long > 0 { let mine = hushes; for _ in 0..<Int(long * 100) where hushes == mine { try? await Task.sleep(for: .milliseconds(10)) } }
+    }
+    var long = 0.0, hushes = 0
+    nonisolated func mutter(_ line: String) { MainActor.assumeIsolated { said.append(line) } }
+    nonisolated func hush() { MainActor.assumeIsolated { hushes += 1 } }
 }
 /// Follows a script. Each answer is a list of steps, after a wait.
 @MainActor final class Script {
@@ -42,6 +55,7 @@ import Foundation
 final class FakeBrain: Brain {
     let script: Script
     init(_ script: Script) { self.script = script }
+    func fork() -> Brain { self }
     func next(_ news: News, step: @escaping (Call) -> Void) async throws -> Reply {
         let line = await MainActor.run { () -> Script.Line in script.news.append(news); return script.lines.isEmpty ? .steps([.done("End.")]) : script.lines.removeFirst() }
         var steps = [Move](), wait = 0.002, end: BrainFault?, turned = false
@@ -56,7 +70,7 @@ final class FakeBrain: Brain {
         do { try await Task.sleep(for: .seconds(wait)) } catch { await MainActor.run { script.cancelled += 1 }; throw CancellationError() }
         for (i, move) in steps.enumerated() { step(Call(id: "\(i)", name: "step", move: .success(move))) }
         if let end { throw end }
-        return Reply(usage: Usage(input: 100, output: 10), model: Claude.quick, turned: turned)
+        return Reply(usage: Usage(input: 100, output: 10), model: Level.fast.model, turned: turned, calls: steps.indices.map(String.init))
     }
 }
 
@@ -66,7 +80,7 @@ final class FakeBrain: Brain {
     struct Set { let runner: Runner, body: FakeBody, speaker: FakeSpeaker, script: Script }
     func set(_ lines: [Script.Line], limit: Double = 0.5) -> Set {
         let script = Script(lines), body = FakeBody(), speaker = FakeSpeaker()
-        let runner = Runner(model: Claude.quick, brain: { script.make() }, body: body, speaker: speaker, purse: Purse(limit: limit, spent: 0, day: "d"), own: 99, today: { "d" })
+        let runner = Runner(model: Level.fast.model, brain: { script.make() }, body: body, speaker: speaker, purse: Purse(limit: limit, spent: 0, day: "d"), own: 99, today: { "d" })
         runner.patience = 0.4
         return Set(runner: runner, body: body, speaker: speaker, script: script)
     }
@@ -93,9 +107,27 @@ final class FakeBrain: Brain {
     s.script.lines = [.steps([.done("Bold.")])]
     s.runner.heard("now make it bold")
     await idle(s)
-    same(s.script.brains, 2)
+    // In the same conversation, with the end of the last answer.
+    same(s.script.news.last?.results.map(\.id), ["0"])
+    same(s.script.news.last?.opening?.contains("now make it bold"), true)
+    same(s.script.news.last?.opening?.contains("since_then"), false)
+    // What happened without Claude is told.
+    s.script.lines = [.steps([.done("Red.")])]
+    s.runner.heard("scroll down")
+    await idle(s)
+    s.runner.heard("now make it red")
+    await idle(s)
+    expect(s.script.news.last?.opening?.contains("scrolled down") == true, s.script.news.last?.opening ?? "")
+    // Much later a new one costs less. It gets it all in words.
+    s.runner.stale = 0
+    s.script.lines = [.steps([.done("Blue.")])]
+    let brains = s.script.brains
+    s.runner.heard("now make it blue")
+    await idle(s)
     let before = s.script.news.last?.opening ?? ""
     expect(before.contains("make a page about cells") && before.contains("opened OneNote") && before.contains("Your page is ready."), before)
+    same(s.script.news.last?.results.count, 0)
+    same(s.script.brains, brains + 1)
 
     // After a step that leaves the page, the rest waits for a new picture.
     s = set([.steps([.open(app: "Safari"), tap("address bar")]), .steps([.done("")])])
@@ -167,7 +199,7 @@ final class FakeBrain: Brain {
     same(s.runner.state, .idle)
     try await Task.sleep(for: .seconds(0.25))
     same(s.body.acts, [])
-    same(s.speaker.said, ["Stopped."])
+    same(s.speaker.said, ["Okay, I stopped."])
     expect(s.body.halts > 0)
     // Stop in the middle of a list of steps.
     s = set([.steps([type("a"), type("b"), type("c")])])
@@ -288,14 +320,14 @@ final class FakeBrain: Brain {
     same(s.script.news.count, 0)
     expect(s.speaker.said.first?.contains("limit") == true)
 
-    // Forty steps, in several conversations of eight pictures.
-    s = set((0..<60).map { _ in .steps([type("a")]) })
+    // Many steps, in several conversations of ten pictures.
+    s = set((0..<100).map { _ in .steps([type("a")]) })
     s.runner.heard("type some letters for me")
     await idle(s)
-    same(s.body.acts.count, 40)
+    same(s.body.acts.count, Runner.longest)
     same(s.speaker.said.count, 1)
-    same(s.script.brains, 6)
-    expect(s.script.news[8].opening?.contains("Don't repeat") == true)
+    same(s.script.brains, 9)
+    expect(s.script.news[10].opening?.contains("Don't repeat") == true)
 
     // Not meant for Bail-Out: nothing touched, nothing said, not remembered.
     s = set([.steps([.ignore]), .steps([.done("ok")])])
@@ -366,7 +398,7 @@ final class FakeBrain: Brain {
 
     // Every question to Claude is counted: the one that ends a request exactly,
     // and one that was cut short as if it had been answered.
-    let one = Purse.cost(Usage(input: 100, output: 10), model: Claude.quick)
+    let one = Purse.cost(Usage(input: 100, output: 10), model: Level.fast.model)
     s = set([.steps([type("a")]), .steps([.done("ok")])])
     s.runner.heard("write the letter a for me")
     await idle(s)
@@ -398,10 +430,94 @@ final class FakeBrain: Brain {
     expect(s.body.pictures > old)
     await idle(s)
 
+    // It says what it does while it goes on, keeps its plan, and learns.
+    s = set([.steps([.plan("Goal: A quiz page\nSteps: open, write"), .say("Let me look."), .remember("They like blue."), type("a")])] + (0..<12).map { _ in .steps([type("b")]) } + [.steps([.done("ok")])])
+    var goals = [String?](), facts = [String]()
+    s.runner.onPlan = { goals.append($0) }
+    s.runner.onFact = { facts.append($0) }
+    s.runner.facts = { facts }
+    s.runner.heard("get me ready for the quiz")
+    await idle(s)
+    same(s.speaker.said, ["Let me look.", "ok"])
+    same(s.body.acts.count, 13)
+    same(goals.first, "A quiz page")
+    same(goals.last, .some(nil))
+    same(facts, ["They like blue."])
+    let anew = s.script.news[10].opening ?? ""
+    expect(anew.contains("Goal: A quiz page") && anew.contains("They like blue."), anew)
+    // A closer look and the words of the page go to Claude. Nothing is done before it has seen them.
+    s = set([.steps([.zoom(x: 0, y: 0, width: 0.1, height: 0.1), tap("x")]), .steps([.read(all: true), type("x")]), .steps([.done("ok")])])
+    s.runner.heard("what does the small print say")
+    await idle(s)
+    same(s.script.news[1].results[0].closer, Data([7]))
+    same(s.script.news[1].results.map(\.failed), [false, true])
+    expect(s.script.news[2].results[0].text.contains("All the words."))
+    same(s.body.acts, [.read(all: true)])
+    // Not from another app than the one it saw.
+    s = set([.after(0.1, [.read(all: true)]), .steps([.done("ok")])])
+    s.runner.heard("read me the whole page here")
+    try await Task.sleep(for: .seconds(0.05))
+    s.body.app = 8
+    await idle(s)
+    same(s.body.acts, [])
+
+    // The owner begins to talk: no new step, until it is clear what they said.
+    s = set([.steps([type("a"), type("b"), type("c")]), .steps([type("z")]), .steps([.done("ok")])])
+    s.body.slow = 0.06
+    s.runner.heard("type some letters for me")
+    await until("first") { s.body.acts.count == 1 }
+    s.runner.speaking("no wait")
+    try await Task.sleep(for: .seconds(0.2))
+    same(s.body.acts, [type("a")])
+    s.runner.heard("no wait, only z")
+    await idle(s)
+    same(s.body.acts, [type("a"), type("z")])
+    same(s.script.news[1].words, ["no wait, only z"])
+    // It was nothing: it goes on.
+    s = set([.steps([type("a"), type("b")]), .steps([.done("ok")])])
+    s.body.slow = 0.06
+    s.runner.heard("type some letters for me")
+    await until("first") { s.body.acts.count == 1 }
+    s.runner.speaking("hm")
+    try await Task.sleep(for: .seconds(0.15))
+    s.runner.listened()
+    await idle(s)
+    same(s.body.acts, [type("a"), type("b")])
+    // They cut in on its last words: that is the next request.
+    s = set([.steps([.done("A long story.")]), .steps([.done("ok")])])
+    s.speaker.long = 5
+    s.runner.heard("tell me a long story please")
+    await until("talking") { s.speaker.said.count == 1 }
+    s.speaker.long = 0
+    s.speaker.hush()
+    s.runner.speaking("a shorter")
+    await idle(s)
+    s.runner.heard("a shorter one please")
+    await until("asked again") { s.script.news.count == 2 }
+    await idle(s)
+    expect(s.script.news[1].opening?.contains("a shorter one please") == true)
+    // An answer that was thrown away isn't part of the next conversation.
+    s = set([.steps([.done("One.")]), .fault(.muddled("x")), .steps([.done("Two.")])])
+    s.runner.heard("tell me one thing please")
+    await idle(s)
+    s.runner.heard("tell me another thing please")
+    await idle(s)
+    same(s.speaker.said, ["One.", "Two."])
+    same(s.script.brains, 2 + 1)
+    same(s.script.news.last?.results.count, 0)
+
+    // The next page is still sliding in: it is looked at when it has come to rest.
+    s = set([.steps([tap("next")]), .steps([.done("ok")])])
+    s.runner.glance = 50
+    s.body.grays = [200, 100, 150, 180, 180, 90]
+    s.runner.heard("go to the next one of these")
+    await idle(s)
+    same(s.script.news[1].picture.thumb.cells[0], 180)
+
     // Practice without a key: yes, and no.
     for (answer, deletes) in [("yes", true), ("no", false)] {
         let body = FakeBody(), speaker = FakeSpeaker()
-        let runner = Runner(model: Claude.quick, brain: { PretendBrain.practice }, body: body, speaker: speaker, purse: Purse(limit: 0.5, spent: 0, day: "d"), today: { "d" })
+        let runner = Runner(model: Level.fast.model, brain: { PretendBrain.practice }, body: body, speaker: speaker, purse: Purse(limit: 0.5, spent: 0, day: "d"), today: { "d" })
         runner.heard("start the practice run")
         for _ in 0..<2000 { if case .asking = runner.state { break }; try await Task.sleep(for: .milliseconds(5)) }
         same(body.acts.count, 3)

@@ -18,7 +18,7 @@ class Mock(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         if self.refused(): return
         try:
-            assert self.path == "/v1/messages" and body["stream"] and body["max_tokens"] == 4096
+            assert self.path == "/v1/messages" and body["stream"] and body["max_tokens"] == 8192
             open_ids = set()
             for m in body["messages"]:
                 ids = {b["tool_use_id"] for b in m["content"] if b["type"] == "tool_result"}

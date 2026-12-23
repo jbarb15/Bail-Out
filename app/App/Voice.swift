@@ -1,75 +1,158 @@
 import AVFoundation
 
-/// Says lines out loud, and makes the small sound that means "I heard you".
-@MainActor final class Voice: NSObject, Speaker, AVSpeechSynthesizerDelegate {
-    private let mouth = AVSpeechSynthesizer()
-    private var waiting: CheckedContinuation<Void, Never>?
-    /// The line whose end counts. A cut-off one reports its end late.
-    private var present: AVSpeechUtterance?
+/// Says lines out loud, one after another, and makes the small sound that
+/// means "I heard you". Falls silent at once when it is told to.
+@MainActor final class Voice: Speaker {
+    private let ears: Ears
+    private let tongue: Tongue?
+    private let apple = AVSpeechSynthesizer()
     private var tick: AVAudioPlayer?
+    /// The last line asked for. The next one waits for it.
+    private var tail: Task<Void, Never>?
+    /// Raised when everything still to be said is void.
+    private var round = 0
     /// What is being said now, or nil.
     private(set) var line: String?
-    /// Around each line, so that Bail-Out doesn't take its own voice for the owner's.
-    var onTalk: ((Bool) -> Void)?
+    private(set) var paused = false
+    private var current: Sound?
+    var onNote: ((String) -> Void)?
 
-    override init() {
-        super.init()
-        mouth.delegate = self
+    init(ears: Ears, tongue: Tongue?) {
+        self.ears = ears
+        self.tongue = tongue
         tick = try? AVAudioPlayer(data: Self.tone)
-        tick?.volume = 0.35
+        tick?.volume = 0.2
         tick?.prepareToPlay()
     }
+
+    nonisolated func say(_ line: String) async { await add(line).value }
+    nonisolated func mutter(_ line: String) { MainActor.assumeIsolated { _ = add(line) } }
+    nonisolated func hush() { MainActor.assumeIsolated { silence() } }
+
+    private func silence() {
+        round += 1
+        tail = nil
+        line = nil
+        paused = false
+        current?.wanted = false
+        apple.stopSpeaking(at: .immediate)
+        ears.silence()
+    }
+    func pause(_ still: Bool) {
+        guard line != nil, paused != still else { return }
+        paused = still
+        ears.pause(still)
+    }
+    @discardableResult private func add(_ words: String) -> Task<Void, Never> {
+        let before = tail, mine = round
+        let task = Task {
+            await before?.value
+            if round == mine { await speak(words, mine) }
+        }
+        tail = task
+        return task
+    }
+
+    private func speak(_ words: String, _ mine: Int) async {
+        let pieces = Lines.pieces(words)
+        guard !pieces.isEmpty else { return }
+        line = words
+        let sound = Sound()
+        current = sound
+        for piece in pieces {
+            guard round == mine else { return }
+            // Each piece is made while the one before is heard.
+            if let tongue { await tongue.speak(piece) { [ears] part in
+                if sound.add(part.count, rate: Tongue.rate), let wait = sound.first { Task { @MainActor in self.onNote?(String(format: "voice began after %.1f s", wait)) } }
+                guard sound.wanted else { return false }
+                ears.play(part, rate: Tongue.rate)
+                return true
+            } } else { await say(apple: piece, sound) }
+        }
+        // Until it has all been heard, but never for good.
+        var waited = 0.0
+        while round == mine, ears.talking, waited < sound.seconds + 3 {
+            try? await Task.sleep(for: .milliseconds(40))
+            if !paused { waited += 0.04 }
+        }
+        guard round == mine else { return }
+        // The room is a little behind.
+        try? await Task.sleep(for: .seconds(0.15))
+        if round == mine { line = nil }
+    }
+
+    /// How much there is to hear. Filled from the voice's own thread.
+    private final class Sound: @unchecked Sendable {
+        private let lock = NSLock(), began = Date()
+        private var length = 0.0, stopped = false, start: Double?
+        var seconds: Double { lock.withLock { length } }
+        var first: Double? { lock.withLock { start } }
+        var wanted: Bool { get { lock.withLock { !stopped } } set { lock.withLock { stopped = !newValue } } }
+        /// Whether it was the first.
+        func add(_ count: Int, rate: Double) -> Bool {
+            lock.withLock {
+                length += Double(count) / rate
+                guard start == nil else { return false }
+                start = Date().timeIntervalSince(began)
+                return true
+            }
+        }
+    }
+
+    // MARK: Apple's voice, until the better one is there
+
     private static let best: AVSpeechSynthesisVoice? = {
         let language = AVSpeechSynthesisVoice.currentLanguageCode()
         let mine = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == language && !$0.voiceTraits.contains(.isNoveltyVoice) }
         return mine.filter { $0.quality != .default }.max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: language)
     }()
-
-    nonisolated func say(_ line: String) async { await speak(line) }
-    nonisolated func hush() { MainActor.assumeIsolated { _ = mouth.stopSpeaking(at: .immediate) } }
-
-    private func speak(_ words: String) async {
-        guard !words.isEmpty else { return }
-        if let present { mouth.stopSpeaking(at: .immediate); finished(present) }
-        onTalk?(true)
-        line = words
-        let speech = AVSpeechUtterance(string: words)
+    private func say(apple text: String, _ sound: Sound) async {
+        let speech = AVSpeechUtterance(string: text)
         speech.voice = Self.best
-        speech.rate = 0.53
-        // Never waits for good, even if iPadOS says nothing about the end.
-        let limit = Task {
-            try await Task.sleep(for: .seconds(4 + Double(words.count) / 9))
-            finished(speech)
+        speech.rate = 0.52
+        let end = Once()
+        let limit = Task { try await Task.sleep(for: .seconds(8)); end.over() }
+        apple.write(speech) { [ears] buffer in
+            guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else { return end.over() }
+            let count = Int(pcm.frameLength), step = pcm.stride
+            var samples = [Float](repeating: 0, count: count)
+            if let from = pcm.floatChannelData?[0] { for i in 0..<count { samples[i] = from[i * step] } }
+            else if let from = pcm.int16ChannelData?[0] { for i in 0..<count { samples[i] = Float(from[i * step]) / 32_768 } }
+            guard sound.wanted else { return }
+            _ = sound.add(count, rate: pcm.format.sampleRate)
+            ears.play(samples, rate: pcm.format.sampleRate)
         }
-        present = speech
-        await withCheckedContinuation {
-            waiting = $0
-            mouth.speak(speech)
-        }
+        await end.wait()
         limit.cancel()
-        // The room and the speech engine are a little behind.
-        try? await Task.sleep(for: .seconds(0.2))
-        guard line == words else { return }
-        line = nil
-        onTalk?(false)
     }
-    private func finished(_ speech: AVSpeechUtterance) {
-        guard speech === present else { return }
-        present = nil
-        waiting?.resume()
-        waiting = nil
+    /// Something that ends once, whoever says so first.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false, waiting: CheckedContinuation<Void, Never>?
+        func over() {
+            let next = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                done = true
+                defer { waiting = nil }
+                return waiting
+            }
+            next?.resume()
+        }
+        func wait() async {
+            await withCheckedContinuation { c in
+                if lock.withLock({ if !done { waiting = c }; return done }) { c.resume() }
+            }
+        }
     }
+
+    // MARK: The small sound
+
     func heard() { tick?.currentTime = 0; tick?.play() }
-
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { Task { @MainActor in finished(utterance) } }
-    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) { Task { @MainActor in finished(utterance) } }
-
     /// A soft tenth of a second.
     private static var tone: Data {
         let rate = 22_050.0, count = 2600
         return Wave.file((0..<count).map { i in
-            let t = Double(i) / rate, fade = pow(1 - Double(i) / Double(count), 2) * min(1, Double(i) / 90)
-            return Int16(sin(2 * .pi * 880 * t) * fade * 12_000)
+            let t = Double(i) / rate, fade = pow(1 - Double(i) / Double(count), 2) * min(1, Double(i) / 200)
+            return Int16(sin(2 * .pi * 587 * t) * fade * 12_000)
         }, rate: UInt32(rate))
     }
 }

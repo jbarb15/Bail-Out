@@ -7,6 +7,8 @@ struct Picture {
     let thumb: Thumb
     /// The app in front, when Bail-Out opened it itself.
     var app: String?
+    /// As the iPad gave it, at full size. For a closer look.
+    var full: Data?
     /// The process in front when it was taken.
     var front: Int32?
 }
@@ -17,7 +19,11 @@ struct Call {
     let name: String
     let move: Result<Move, Tools.Refused>
 }
-struct Outcome { let id: String; let text: String; let failed: Bool }
+struct Outcome {
+    let id: String; let text: String; let failed: Bool
+    /// A closer look at a part of the screen.
+    var closer: Data?
+}
 /// What Claude is told next.
 struct News {
     /// Opens a conversation. Nil in the middle of one.
@@ -32,6 +38,8 @@ struct Reply {
     let model: String
     /// Another model took over. Its notes can't be mixed with the first one's.
     var turned = false
+    /// Every step of the answer. Each needs a result before Claude can go on.
+    var calls = [String]()
 }
 enum BrainFault: Error, Equatable {
     case key, credit, spendCap, model, busy, offline, declined, muddled(String)
@@ -54,6 +62,8 @@ enum BrainFault: Error, Equatable {
 /// known. Throws CancellationError when cancelled.
 protocol Brain: AnyObject {
     func next(_ news: News, step: @escaping (Call) -> Void) async throws -> Reply
+    /// A copy that goes on from here, while this one stays as it is.
+    func fork() -> Brain
 }
 
 /// The way to Anthropic. Adds the key. The rest of the app never sees it.
@@ -64,9 +74,11 @@ protocol Post {
 /// One conversation. What was sent stays as it was, because Claude's own notes
 /// are only good for the exact conversation they were written in.
 final class Claude: Brain {
-    static let quick = "claude-haiku-5-5", smart = "claude-sonnet-5-6"
     static let version = "2026-10-21"
-    static let longest = 4096
+    /// Tokens an answer may have, with Claude's own notes.
+    static let longest = 8192
+    /// More than nearly any answer has.
+    static let lengthy = 2500
 
     private let model: String
     private let post: Post
@@ -80,6 +92,11 @@ final class Claude: Brain {
         self.pause = pause
     }
 
+    func fork() -> Brain {
+        let copy = Claude(model: model, post: post, pause: pause)
+        copy.history = history
+        return copy
+    }
     func next(_ news: News, step: @escaping (Call) -> Void) async throws -> Reply {
         let said = Self.message(news)
         let body = body(history + [said])
@@ -102,29 +119,32 @@ final class Claude: Brain {
     // MARK: Asking
 
     private func body(_ messages: [String]) -> Data {
-        let smart = model == Self.smart
         var s = "{\"model\":\(JSON.quoted(model)),\"max_tokens\":\(Self.longest),\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\"},"
-        s += "\"output_config\":{\"effort\":\"\(smart ? "medium" : "low")\"},"
-        if smart { s += "\"fallbacks\":\"default\"," }
+        s += "\"output_config\":{\"effort\":\"\(Level.effort(model))\"},"
+        if Level.backed(model) { s += "\"fallbacks\":\"default\"," }
         s += "\"system\":\(JSON.quoted(Prompt.system)),\"tools\":\(Tools.json),\"messages\":["
         s += messages.joined(separator: ",") + "]}"
         return Data(s.utf8)
     }
     private static func message(_ news: News) -> String {
-        var parts = news.results.map {
-            "{\"type\":\"tool_result\",\"tool_use_id\":\(JSON.quoted($0.id)),\"content\":\(JSON.quoted($0.text))\($0.failed ? ",\"is_error\":true" : "")}"
-        }
         func text(_ s: String) -> String { "{\"type\":\"text\",\"text\":\(JSON.quoted(s))}" }
+        func image(_ jpeg: Data) -> String {
+            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"\(jpeg.base64EncodedString())\"},\"transformations\":{\"oversized_image\":\"error\"}}"
+        }
+        var parts = news.results.map { r in
+            let content = r.closer.map { "[\(text(r.text)),\(image($0))]" } ?? JSON.quoted(r.text)
+            return "{\"type\":\"tool_result\",\"tool_use_id\":\(JSON.quoted(r.id)),\"content\":\(content)\(r.failed ? ",\"is_error\":true" : "")}"
+        }
         if let opening = news.opening { parts.append(text(opening)) }
         if !news.words.isEmpty { parts.append(text("The owner says: " + news.words.joined(separator: " "))) }
         let p = news.picture
         if news.opening == nil { parts.append(text(Prompt.size(p))) }
-        parts.append("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"\(p.jpeg.base64EncodedString())\"},\"transformations\":{\"oversized_image\":\"error\"}}")
+        parts.append(image(p.jpeg))
         return "{\"role\":\"user\",\"content\":[" + parts.joined(separator: ",") + "]}"
     }
     /// Never too low: a picture costs a token for each 28 by 28 pixels.
     static func estimate(pictures: [(Int, Int)], words: Int) -> Int {
-        3_500 + words / 2 + pictures.reduce(0) { $0 + (($1.0 + 27) / 28) * (($1.1 + 27) / 28) }
+        4_500 + words / 2 + pictures.reduce(0) { $0 + (($1.0 + 27) / 28) * (($1.1 + 27) / 28) }
     }
 
     // MARK: Listening
@@ -153,9 +173,9 @@ final class Claude: Brain {
     private func listen(_ body: Data, _ picture: Picture, step: (Call) -> Void) async throws -> (message: String, reply: Reply) {
         var blocks = [Int: Block]()
         var done = [(Int, String)]()
-        var usage = Usage(), served = model, stop = "", steps = 0, said = "", ended = false, turned = false
+        var usage = Usage(), served = model, stop = "", steps = 0, said = "", ended = false, turned = false, calls = [String]()
         do {
-            let answer = try await post.send(body, betas: model == Self.smart ? "server-side-fallback-2026-07-01" : nil)
+            let answer = try await post.send(body, betas: Level.backed(model) ? "server-side-fallback-2026-07-01" : nil)
             guard answer.status == 200 else {
                 var text = ""
                 for try await line in answer.lines where text.count < 4000 { text += line }
@@ -189,6 +209,7 @@ final class Claude: Brain {
                         valid = input != nil
                         try Task.checkCancellation()
                         steps += 1
+                        calls.append(id)
                         step(Call(id: id, name: name, move: input.map { Tools.read(name, $0, width: picture.width, height: picture.height) }
                                   ?? .failure(.init(why: "The input wasn't valid JSON: \(block.input.prefix(300))"))))
                     } else if block.type == "text" { said += block.text }
@@ -221,7 +242,7 @@ final class Claude: Brain {
         default: throw BrainFault.muddled("stopped by \(stop.isEmpty ? "nothing" : stop)")
         }
         let content = done.sorted { $0.0 < $1.0 }.map(\.1).joined(separator: ",")
-        return ("{\"role\":\"assistant\",\"content\":[\(content)]}", Reply(usage: usage, model: served, turned: turned))
+        return ("{\"role\":\"assistant\",\"content\":[\(content)]}", Reply(usage: usage, model: served, turned: turned, calls: calls))
     }
     /// Later counts replace earlier ones: they are totals.
     private static func read(_ any: Any?, into usage: inout Usage) {

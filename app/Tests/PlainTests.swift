@@ -25,9 +25,6 @@ func testWords() {
     for s in ["no", "No, don't", "nope", "stop", "don't send it"] { expect(Words.isNo(s), s) }
     expect(!Words.isNo("yes"))
     expect(Words.isGoodbye("Stop listening.") && !Words.isGoodbye("stop"))
-    expect(Echo.interrupts("your page is stop", saying: "Your page is ready."))
-    expect(!Echo.interrupts("your page is ready", saying: "Your page is ready."))
-    expect(!Echo.interrupts("the bus stop", saying: "The bus stop is on Main Street."))
 }
 
 func testRules() {
@@ -68,13 +65,16 @@ func testPurse() {
     expect(abs(Purse.cost(Usage(input: 1_000_000, output: 200_000), model: "claude-haiku-5-5") - 1.0) < 1e-9)
     expect(abs(Purse.cost(Usage(input: 1000, cacheWrite: 2000, cacheRead: 50_000, output: 400), model: "claude-haiku-5-5") - 0.00105) < 1e-9)
     expect(abs(Purse.cost(Usage(input: 1000, cacheWrite: 2000, cacheRead: 50_000, output: 400), model: "claude-sonnet-5-6") - 0.016) < 1e-9)
+    expect(abs(Purse.cost(Usage(input: 1000, cacheWrite: 2000, cacheRead: 50_000, output: 400), model: "claude-opus-5-6") - 0.032) < 1e-9)
     // An unknown model is never undercounted.
     expect(Purse.cost(Usage(input: 1000, output: 1000), model: "claude-next") > Purse.cost(Usage(input: 1000, output: 1000), model: "claude-sonnet-5-6"))
     var p = Purse(limit: 0.50, spent: 0, day: "2026-12-22")
     p.charge(Usage(output: 45_000), model: "claude-sonnet-5-6", day: "2026-12-22")
     expect(abs(p.spent - 0.45) < 1e-9)
-    // allows() adds a full answer to the input: 0.0125 + 0.04096.
-    expect(!p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-22"))
+    // allows() adds a long answer to the input: 0.01875 + 0.025 don't fit, 0.0125 + 0.025 do.
+    expect(p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-22"))
+    expect(!p.allows(inputTokens: 5000, model: "claude-opus-5-6", day: "2026-12-22"))
+    expect(!p.allows(inputTokens: 7500, model: "claude-sonnet-5-6", day: "2026-12-22"))
     expect(p.allows(inputTokens: 5000, model: "claude-haiku-5-5", day: "2026-12-22"))
     expect(p.allows(inputTokens: 5000, model: "claude-sonnet-5-6", day: "2026-12-23"))
     p.charge(Usage(output: 1000), model: "claude-sonnet-5-6", day: "2026-12-23")
@@ -111,8 +111,8 @@ func testLeash() {
     for words in ["wait that's wrong, stop", "and then the news said stop!", "stop"] { expect(Words.endsInStop(words), words) }
     for words in ["stop the timer", "write about whales", ""] { expect(!Words.endsInStop(words), words) }
     // Its own voice doesn't stop it, but the owner can cut in on a line about topics.
-    expect(Echo.interrupts("the topic is stop", saying: "The topic is whales."))
-    expect(!Echo.interrupts("stopped stop", saying: "Say stop at any time."))
+    same(Echo.cutsIn("the topic is stop", over: "The topic is whales."), 3)
+    same(Echo.cutsIn("stopped stop", over: "Say stop at any time."), nil)
 }
 func testCutter() {
     var c = Cutter()
@@ -257,4 +257,132 @@ func testHeard() {
     h.take([p(" Scroll", 2.4, 2.7), p(" down", 2.7, 3), dot], from: 2.4, until: 3, final: true)
     h.take([p(" and", 3.1, 3.3)], from: 3, until: 3.3, final: false)
     same(h.words, "Scroll down. and")
+}
+
+func testEcho() {
+    let line = "Your page is ready. I put the quiz topics first."
+    // Its own voice, heard well or badly.
+    for own in ["your page is ready", "your page is ready I put the quiz topic first", "page is read", "", "your page was ready"] { same(Echo.cutsIn(own, over: line), nil) }
+    // Somebody else.
+    same(Echo.cutsIn("your page is wait", over: line), 3)
+    same(Echo.cutsIn("your page no", over: line), 2)
+    same(Echo.cutsIn("your page make it blue instead", over: line), 2)
+    same(Echo.cutsIn("your page is no make it blue instead", over: line), 3)
+    // One odd word is a mistake of the speech engine.
+    same(Echo.cutsIn("your page is freddy", over: line), nil)
+    same(Echo.skip(2, "Your page, make it blue."), "make it blue.")
+    same(Echo.skip(0, "Make it blue."), "Make it blue.")
+    same(Echo.skip(9, "Your page"), "")
+    same(Echo.skip(3, "it's Bill's page make it blue"), "make it blue")
+    expect(Echo.only("your page is", of: line) && !Echo.only("the blue one", of: line))
+}
+
+func testFloor() {
+    let line = "Do you want the blue one or the red one?"
+    var f = Floor()
+    // Nobody else talks.
+    for t in stride(from: 0.0, to: 3, by: 0.04) { same(f.tick(at: t, line: line, words: "do you want the blue", burst: nil, quiet: 0), .none) }
+    same(f.tick(at: 3, line: nil, words: "", burst: nil, quiet: 0), .none)
+    // A voice: it holds its breath at once, and with the first words it falls silent.
+    same(f.tick(at: 10, line: line, words: "do you want", burst: 9.8, quiet: 0), .hold(from: 9.8 - 0.35))
+    same(f.tick(at: 10.1, line: line, words: "", burst: nil, quiet: 0), .none)
+    same(f.tick(at: 10.5, line: line, words: "actually", burst: nil, quiet: 0), .yield(skip: 0))
+    // The answer can be in the words of the question, only not too early to be its echo.
+    same(f.tick(at: 20, line: line, words: "", burst: 19.8, quiet: 0), .hold(from: 19.8 - 0.35))
+    same(f.tick(at: 20.4, line: line, words: "the blue one", burst: nil, quiet: 0), .none)
+    same(f.tick(at: 21, line: line, words: "the blue one", burst: nil, quiet: 0), .yield(skip: 0))
+    // A door: it goes on where it was.
+    same(f.tick(at: 30, line: line, words: "", burst: 29.8, quiet: 0), .hold(from: 29.8 - 0.35))
+    same(f.tick(at: 31, line: line, words: "", burst: nil, quiet: 0.8), .none)
+    same(f.tick(at: 31.6, line: line, words: "", burst: nil, quiet: 0.2), .none)
+    same(f.tick(at: 31.8, line: line, words: "", burst: nil, quiet: 0.5), .resume)
+    // Noise that goes on, but no words.
+    same(f.tick(at: 40, line: line, words: "", burst: 39.8, quiet: 0), .hold(from: 39.8 - 0.35))
+    same(f.tick(at: 43.1, line: line, words: "", burst: nil, quiet: 0), .resume)
+    // Words alone are enough where the echo stays in.
+    same(f.tick(at: 50, line: line, words: "do you want the stop", burst: nil, quiet: 0), .yield(skip: 4))
+}
+
+func testBurst() {
+    var b = Burst(), t = 0.0
+    func hear(_ level: Float, _ seconds: Double, talking: Bool = true) {
+        var left = seconds
+        while left > 0 { b.take(level, seconds: 0.02, at: t, talking: talking, floor: 0.001); t += 0.02; left -= 0.02 }
+    }
+    // What is left of its own voice.
+    hear(0.004, 2)
+    same(b.since, nil)
+    // A click is too short, a voice isn't, and it began when it began.
+    hear(0.1, 0.08); hear(0.003, 0.3)
+    same(b.since, nil)
+    let start = t
+    hear(0.08, 0.3)
+    expect(b.since != nil && abs(b.since! - start) < 0.05, "\(String(describing: b.since)) \(start)")
+    // Not the owner after all: the same loudness doesn't count again, a louder one does.
+    b.wrong()
+    hear(0.08, 1)
+    same(b.since, nil)
+    hear(0.25, 0.3)
+    expect(b.since != nil)
+    // Only while Bail-Out talks.
+    b = Burst()
+    hear(0.2, 1, talking: false)
+    same(b.since, nil)
+    // A gap between two syllables is no end.
+    hear(0.1, 0.1); hear(0.003, 0.06); hear(0.1, 0.1)
+    expect(b.since != nil)
+}
+
+func testLines() {
+    same(Lines.pieces("Your page is ready. I put the topics first!  Anything else?"), ["Your page is ready.", "I put the topics first!", "Anything else?"])
+    same(Lines.pieces("Done! The title is bold."), ["Done! The title is bold."])
+    same(Lines.pieces("Ms. Lee gave you 3.5 points. That is, e.g. half."), ["Ms. Lee gave you 3.5 points.", "That is, e.g. half."])
+    same(Lines.pieces("**Bold** and\n# more"), ["Bold and  more"])
+    same(Lines.pieces("So did I. We both did."), ["So did I. We both did."])
+    same(Lines.pieces(" … "), [])
+    same(Lines.pieces(""), [])
+}
+
+func testTar() throws {
+    func entry(_ name: String, _ body: String, kind: UInt8 = 48) -> Data {
+        var h = [UInt8](repeating: 0, count: 512)
+        func put(_ s: String, _ at: Int) { for (i, c) in s.utf8.enumerated() { h[at + i] = c } }
+        put(name, 0); put("0000644\0", 100); put(String(format: "%011o", body.utf8.count), 124); h[156] = kind; put("ustar\000", 257)
+        for i in 148..<156 { h[i] = 32 }
+        put(String(format: "%06o", h.reduce(0) { $0 + Int($1) }), 148); h[154] = 0
+        return Data(h) + Data(body.utf8) + Data(repeating: 0, count: (512 - body.utf8.count % 512) % 512)
+    }
+    let long = String(repeating: "abc", count: 700)
+    let file = entry("top/", "", kind: 53) + entry("top/a.txt", "hello") + entry("top/b/c.bin", long) + entry("top/empty", "") + entry("top/d", "end") + Data(repeating: 0, count: 1024)
+    // However it is cut up on its way.
+    for size in [1, 7, 512, 100_000] {
+        var tar = Tar(), found = [String: Data](), now = "", rest = file
+        while !rest.isEmpty {
+            try tar.take(Data(rest.prefix(size)), begin: { now = $0; found[now] = Data(); return true }, write: { found[now]! += $0 })
+            rest = Data(rest.dropFirst(size))
+        }
+        expect(tar.ended)
+        same(found, ["a.txt": Data("hello".utf8), "b/c.bin": Data(long.utf8), "empty": Data(), "d": Data("end".utf8)])
+    }
+    // Nothing gets out of its folder, and damage is noticed.
+    for bad in [entry("top/../../x", "y"), Data(repeating: 65, count: 512)] {
+        var tar = Tar(), refused = false
+        do { try tar.take(bad, begin: { _ in true }, write: { _ in }) } catch { refused = true }
+        expect(refused)
+    }
+}
+
+func testNewTools() {
+    func read(_ name: String, _ input: [String: Any]) -> Move? { try? Tools.read(name, input, width: 1000, height: 800).get() }
+    same(read("zoom", ["x": 900, "y": 400, "width": 300, "height": 80]), .zoom(x: 0.9, y: 0.5, width: 1 - 0.9, height: 0.1))
+    same(read("zoom", ["x": 10, "y": 10, "width": 5, "height": 80]), nil)
+    same(read("read_text", ["what": "all"]), .read(all: true))
+    same(read("read_text", ["what": "selection"]), .read(all: false))
+    same(read("read_text", [:]), nil)
+    same(read("say", ["words": " On it. "]), .say("On it."))
+    same(read("say", [:]), nil)
+    same(read("plan", ["goal": "A page", "steps": "1, 2"]), .plan("Goal: A page\nSteps: 1, 2"))
+    same(read("remember", ["fact": "They like blue."]), .remember("They like blue."))
+    same(Rules.judge(.remember("They like blue.")), .go)
+    expect(Rules.judge(.remember("Their password is hunter2")) != .go && Rules.judge(.remember("Card 4111 1111 1111 1111")) != .go || Rules.judge(.remember("4111 1111 1111 1111")) != .go)
 }

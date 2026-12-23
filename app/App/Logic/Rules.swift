@@ -5,6 +5,12 @@ import Foundation
 enum Rules {
     enum Verdict: Equatable { case go, confirm(String), refuse(String) }
 
+    /// The question before a step that can't be taken back.
+    static func question(_ move: Move, _ what: String) -> String {
+        if case .tap = move { return "I'm about to tap “\(what)”. Is that okay?" }
+        return "I'm about to \(what). Is that okay?"
+    }
+
     private static let risky: Set<String> = ["send", "submit", "delete", "erase", "trash", "buy", "purchase", "pay", "checkout", "subscribe", "unsubscribe",
                                              "post", "publish", "discard", "uninstall", "donate", "transfer", "resubmit", "unsubmit", "remove"]
     private static let phrases = ["turn in", "hand in", "place order", "order now", "check out", "sign up", "empty bin", "clear all", "clear history", "reset all", "log out", "sign out", "leave class", "finish attempt", "finish quiz"]
@@ -36,6 +42,8 @@ enum Rules {
             return .go
         case .drag(_, _, _, _, let what), .hold(_, _, let what):
             return risky(what) ? .confirm(what) : .go
+        case .remember(let fact):
+            return looksLikeCard(fact) || !Set(Words.pieces(fact)).isDisjoint(with: ["password", "passwords", "passcode", "pin", "cvv"]) ? .refuse("password") : .go
         default: return .go
         }
     }

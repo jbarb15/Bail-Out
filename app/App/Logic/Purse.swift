@@ -21,6 +21,7 @@ struct Purse: Equatable {
             return prompt > 100_000 ? Rate(input: 0.5, write: 0.625, read: 0.05, output: 2.5) : Rate(input: 0.1, write: 0.125, read: 0.01, output: 0.5)
         }
         if model.hasPrefix("claude-sonnet-5") { return Rate(input: 2, write: 2.5, read: 0.1, output: 10) }
+        if model.hasPrefix("claude-opus-5-6") { return Rate(input: 4, write: 5, read: 0.2, output: 20) }
         // Dearer than any model this app asks for, so a surprise is never undercounted.
         return Rate(input: 5, write: 6.25, read: 0.5, output: 25)
     }
@@ -33,10 +34,10 @@ struct Purse: Equatable {
         turn(to: today)
         spent += Self.cost(u, model: model)
     }
-    /// Whether the dearest possible answer still fits under the limit.
+    /// Whether a long answer still fits under the limit.
     func allows(inputTokens: Int, model: String, day today: String) -> Bool {
         let used = today == day ? spent : 0
-        return used + Self.cost(Usage(cacheWrite: inputTokens, output: Claude.longest), model: model) <= limit
+        return used + Self.cost(Usage(cacheWrite: inputTokens, output: Claude.lengthy), model: model) <= limit
     }
     static func today(_ date: Date = Date(), zone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)

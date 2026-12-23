@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <bzlib.h>
 #include "Pair.h"
 typedef struct RRDevice RRDevice;
 #include "Reach.h"
@@ -15,6 +16,7 @@ char *rr_device_button(RRDevice *, const char *);
 // Engine/device/src/moves.rs
 char *bail_chord(RRDevice *, const char *, uint32_t times);
 char *bail_glide(RRDevice *, double, double, double, double, uint32_t);
+char *bail_copied(RRDevice *, bool all, uint32_t most);
 uint8_t rr_device_way(RRDevice *);
 char *rr_device_screen(RRDevice *);
 char *rr_device_tap(RRDevice *, double, double);

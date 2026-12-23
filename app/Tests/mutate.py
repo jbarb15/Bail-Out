@@ -18,7 +18,12 @@ BREAKS = [
     (U, "return commits || risky(what) ? .confirm(what) : .go", "return commits ? .confirm(what) : .go"),
     (C, "&& quiet >= (half ? 1.5 : 0.65)", ""),
     (C, "return halted ? nil : .stop", "return nil"),
-    (E, 'suffix(3).contains("stop")', 'suffix(3).contains("never")'),
+    (E, "return new.count >= 3 ? new.first : nil", "return nil"),
+    (E, "cues.contains(all[$0]) && ", ""),
+    (R, "                    await ear?.wait()\n                    guard alive() else { return }\n                    if !extra.isEmpty { skip", "                    guard alive() else { return }\n                    if !extra.isEmpty { skip"),
+    (R, "mind = claude.fork()", "mind = brain()"),
+    (R, "            if still { break }\n", "            break\n"),
+    ("Floor", "if loud >= Self.enough, since == nil", "if since == nil"),
     ("Purse", "if today != day { day = today; spent = 0 }", "day = today"),
 ]
 

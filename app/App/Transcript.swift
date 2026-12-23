@@ -12,6 +12,8 @@ final class Transcript: @unchecked Sendable {
 
     /// Seconds of sound given to the engine.
     private var fed = 0.0
+    /// When the last of it was given.
+    private var fedAt = 0.0
     private var heard = Heard()
     var onNote: ((String) -> Void)?
     private func note(_ line: String) { DispatchQueue.main.async { self.onNote?(line) } }
@@ -19,9 +21,10 @@ final class Transcript: @unchecked Sendable {
     var words: String { lock.withLock { heard.words } }
 
     /// Begins a new request. What was said before doesn't belong to it.
-    func forget() {
+    /// `since` is the time from which words count again, if that is a moment ago.
+    func forget(since: Double? = nil) {
         let analyzer = lock.withLock { () -> SpeechAnalyzer? in
-            heard.forget(at: fed)
+            heard.forget(at: since.map { max(0, fed - max(0, fedAt - $0)) } ?? fed)
             return self.analyzer
         }
         // Otherwise the engine might go on improving the old sentence.
@@ -63,6 +66,7 @@ final class Transcript: @unchecked Sendable {
         defer { lock.unlock() }
         guard let feed, let format, let converter, let copy = Self.convert(buffer, with: converter, to: format) else { return }
         fed += Double(copy.frameLength) / format.sampleRate
+        fedAt = ProcessInfo.processInfo.systemUptime
         feed.yield(AnalyzerInput(buffer: copy))
     }
     private static func convert(_ buffer: AVAudioPCMBuffer, with converter: AVAudioConverter, to format: AVAudioFormat) -> AVAudioPCMBuffer? {

@@ -48,6 +48,7 @@ jobs:
           restore-keys: engine-sim-
       - name: Build for the simulator
         run: |
+          Tests/fetch.sh
           export CARGO_TARGET_DIR="$PWD/build/engine" IPHONEOS_DEPLOYMENT_TARGET=27.0
           (cd Engine/device && rustup target add aarch64-apple-ios-sim && cargo build --locked --release --target aarch64-apple-ios-sim)
           cp build/engine/aarch64-apple-ios-sim/release/libroamrun_device.a .
@@ -83,6 +84,7 @@ jobs:
           cp build/engine/aarch64-apple-ios/release/libroamrun_device.a .
       - name: Build the app
         run: |
+          Tests/fetch.sh
           command -v xcodegen || brew install --quiet xcodegen
           xcodegen generate
           xcodebuild -project BailOut.xcodeproj -scheme BailOut -configuration Release \
@@ -94,7 +96,7 @@ jobs:
           mkdir -p build/Payload
           cp -R build/app/Build/Products/Release-iphoneos/BailOut.app build/Payload/
           cp LICENSE-MobileDive NOTICE-MobileDive build/Payload/BailOut.app/
-          cp Engine/device/THIRD-PARTY-LICENSES.txt build/Payload/BailOut.app/
+          cp Engine/device/THIRD-PARTY-LICENSES.txt VOICE-LICENSES.txt build/Payload/BailOut.app/
           lipo -info build/Payload/BailOut.app/BailOut
           nm -u build/Payload/BailOut.app/BailOut | grep -E "_(rr|flight|bail)_" && exit 1
           plutil -p build/Payload/BailOut.app/Info.plist

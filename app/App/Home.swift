@@ -32,7 +32,7 @@ struct Home: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(.systemGroupedBackground))
-        .sheet(isPresented: $settings) { Settings(pilot: pilot, session: session) }
+        .sheet(isPresented: $settings) { Settings(pilot: pilot, session: session, voices: pilot.voices) }
         .alert("Before you start", isPresented: $asking) {
             Button("Start") { told = true; pilot.start() }
             Button("Not now", role: .cancel) {}
@@ -111,9 +111,9 @@ struct Home: View {
     private var examples: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(pilot.hasKey ? "Things to say" : "With a key you can say").font(.headline)
-            ForEach(["Open OneNote and make a page called Biology notes.", "Write an introduction about the water cycle here.",
-                     "Look up the weather in Safari.", "Make the title bold."], id: \.self) { Text("“\($0)”") }
-            Text("Say **stop** at any time and it stops at once.").padding(.top, 4)
+            ForEach(["Get me ready for my biology quiz. My notes are in OneNote.", "This intro is boring. Can you fix it?",
+                     "What’s this article actually saying?", "Find a good pizza place near me and put it in my notes."], id: \.self) { Text("“\($0)”") }
+            Text("Just talk, even while it’s talking or working. It stops and listens. Say **stop** to drop everything.").padding(.top, 4)
         }
         .foregroundStyle(.secondary)
         .card()
@@ -128,8 +128,9 @@ struct Home: View {
                 .frame(height: 70)
             Text(title).font(.title.bold()).multilineTextAlignment(.center)
             if pilot.stage == .on {
+                if let goal = pilot.goal { Label(goal, systemImage: "scope").font(.headline).multilineTextAlignment(.leading) }
                 if !pilot.heard.isEmpty { Text("“\(pilot.heard)”").font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-                Text("Go to any app and talk. Say **stop** to stop a request, or **stop listening** to end.")
+                Text("Go to any app and talk. You can cut in at any time. Say **stop** to drop a request, or **stop listening** to end.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             } else if !session.status.isEmpty { Text(session.status).foregroundStyle(.secondary) }
             Button(role: .destructive) { Task { await pilot.end() } } label: {

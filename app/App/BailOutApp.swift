@@ -11,6 +11,7 @@ import SwiftUI
                 if pilot.measuring { Pad(pilot: pilot).ignoresSafeArea() }
             }
             .task { await pilot.session.watchLoopback() }
+            .task { await pilot.voices.load() }
             .onChange(of: phase) { _, now in if now == .background { pilot.session.wentToBackground() } }
         }
     }
