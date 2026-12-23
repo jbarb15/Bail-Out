@@ -206,7 +206,7 @@ func testQuicker() async throws {
     // The instructions are kept on Anthropic's side by themselves, so any new conversation finds them there.
     let post = FakePost([.status(200, #"{"content":[],"stop_reason":"max_tokens","model":"claude-haiku-5-5","usage":{"input_tokens":3,"cache_creation_input_tokens":4000,"cache_read_input_tokens":0,"output_tokens":0}}"#),
                          .ok(SSE.answer([SSE.tool("a", "ignore", "{}")]))])
-    let claude = Claude(model: Level.fast.model, post: post, ways: Ways())
+    let claude = Claude(model: Level.fast.model, post: post, ways: alone())
     let warmed = await claude.warm()
     same(warmed, Usage(input: 3, cacheWrite: 4000))
     _ = try await claude.next(News(opening: "hi", picture: shot())) { _ in }
@@ -225,7 +225,7 @@ func testQuicker() async throws {
     var ended = SSE.answer([query, [found], cited], stop: "end_turn")
     ended = ended.map { $0.replacingOccurrences(of: #""usage":{"output_tokens":77}"#, with: #""usage":{"output_tokens":77,"server_tool_use":{"web_search_requests":1}}"#) }
     let web = FakePost([.ok(SSE.answer([query, [found]], stop: "pause_turn")), .ok(ended), .ok(SSE.answer([SSE.tool("a", "ignore", "{}")]))])
-    let mind = Claude(model: Level.fast.model, post: web, ways: Ways())
+    let mind = Claude(model: Level.fast.model, post: web, ways: alone())
     var calls = [Call]()
     let reply = try await mind.next(News(opening: "what are cells", picture: shot())) { calls.append($0) }
     same(try calls.last?.move.get(), .done("Cells are small."))
@@ -241,13 +241,13 @@ func testQuicker() async throws {
     expect(third.contains(#""input":{"query": "cells"}"#) && third.contains(#""encrypted_content":"Ab/+=""#) && third.contains(#""encrypted_index":"Zz""#) && third.contains(#""page_age":null"#), third.suffix(900).description)
     // An account that doesn't allow it goes on without.
     let no = #"{"type":"error","error":{"type":"invalid_request_error","message":"Web search is not enabled for this organization."}}"#
-    let ways = Ways(), shy = FakePost([.status(400, no), .ok(SSE.answer([SSE.tool("a", "ignore", "{}")]))])
+    let ways = alone(), shy = FakePost([.status(400, no), .ok(SSE.answer([SSE.tool("a", "ignore", "{}")]))])
     _ = try await Claude(model: Level.fast.model, post: shy, ways: ways).next(News(opening: "hi", picture: shot())) { _ in }
     same(ways.search, false)
-    same((object(shy.sent[0])["tools"] as? [Any])?.count, 18)
-    same((object(shy.sent[1])["tools"] as? [Any])?.count, 17)
+    same((object(shy.sent[0])["tools"] as? [Any])?.count, 19)
+    same((object(shy.sent[1])["tools"] as? [Any])?.count, 18)
     // The owner's half sentence comes last, after the results.
     let half = FakePost([.ok(SSE.answer([SSE.tool("a", "ignore", "{}")]))])
-    _ = try await Claude(model: Level.fast.model, post: half, ways: Ways()).next(News(opening: "x", phrase: Prompt.phrase("open the", talking: true), picture: shot())) { _ in }
+    _ = try await Claude(model: Level.fast.model, post: half, ways: alone()).next(News(opening: "x", phrase: Prompt.phrase("open the", talking: true), picture: shot())) { _ in }
     expect(String(decoding: half.sent[0], as: UTF8.self).contains("still talking"))
 }

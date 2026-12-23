@@ -6,10 +6,18 @@ import UniformTypeIdentifiers
 /// The screen, made smaller. All without the graphics chip, which iPadOS takes
 /// away from an app that isn't in front.
 enum Shot {
+    static func image(_ png: Data) -> CGImage? {
+        CGImageSourceCreateWithData(png as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) }
+    }
+    /// The picture at the size the iPad gave it.
+    static func whole(_ picture: Picture) -> CGImage? {
+        guard let any = picture.full else { return nil }
+        let full = any as CFTypeRef
+        return CFGetTypeID(full) == CGImage.typeID ? (full as! CGImage) : nil
+    }
     /// Half the iPad's own pixels, which is one for each point on the screen.
     /// Claude reads that well, and gets it at that size, so its places fit.
-    static func picture(_ png: Data) -> (jpeg: Data, width: Int, height: Int, thumb: Thumb)? {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil), let full = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+    static func picture(_ full: CGImage) -> (jpeg: Data, width: Int, height: Int, thumb: Thumb)? {
         let long = max(full.width, full.height)
         let scale = min(0.5, 1400 / Double(long))
         let width = Int((Double(full.width) * scale).rounded()), height = Int((Double(full.height) * scale).rounded())
@@ -22,8 +30,7 @@ enum Shot {
         return (file, width, height, thumb)
     }
     /// A part of the screen, 0…1, as large as Claude takes it.
-    static func closer(_ png: Data, _ part: CGRect) -> Data? {
-        guard let source = CGImageSourceCreateWithData(png as CFData, nil), let full = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+    static func closer(_ full: CGImage, _ part: CGRect) -> Data? {
         let whole = CGRect(x: 0, y: 0, width: full.width, height: full.height)
         let wanted = CGRect(x: part.minX * whole.width, y: part.minY * whole.height, width: part.width * whole.width, height: part.height * whole.height).integral.intersection(whole)
         guard wanted.width >= 8, wanted.height >= 8, let cut = full.cropping(to: wanted), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }

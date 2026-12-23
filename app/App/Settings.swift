@@ -45,6 +45,11 @@ struct Settings: View {
                     Text("**Smart** (Claude Sonnet) is right for nearly everything. **Smartest** (Claude Opus) thinks hardest and costs about twice as much. **Fast** (Claude Haiku) costs very little, but misses more of what you mean.")
                 }
                 Section {
+                    Toggle("Live view", isOn: $pilot.watches)
+                } header: { Text("Speed") } footer: {
+                    Text("At Start, iPadOS asks if Bail-Out may see your screen. With that, it sees every change at once and works much faster. Nothing is recorded. If you cancel, it takes a screenshot after each step instead.")
+                }
+                Section {
                     switch voices.state {
                     case .ready:
                         Picker("Voice", selection: $pilot.speaker) {

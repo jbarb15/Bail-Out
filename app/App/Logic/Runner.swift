@@ -11,8 +11,18 @@ protocol Body: AnyObject {
     func rest(_ seconds: Double) async
     /// A part of a picture at full size, as a JPEG.
     func closer(_ picture: Picture, x: Double, y: Double, width: Double, height: Double) async -> Data?
+    /// The screen now, and what can be read on it.
+    func lines() async throws -> (picture: Picture, lines: [Spot])
+    /// The screen comes in by itself, so a look at it takes no time.
+    var live: Bool { get }
+    /// Only enough of it to see whether it changed.
+    func glimpse() async throws -> Thumb
     /// The words of the app in front, or only the chosen ones.
     func words(all: Bool) async throws -> String
+}
+extension Body {
+    var live: Bool { false }
+    func glimpse() async throws -> Thumb { try await picture().thumb }
 }
 /// Something Claude can work around, in words for Claude.
 struct Snag: Error { let words: String }
@@ -58,9 +68,8 @@ protocol Speaker: AnyObject {
     var fresh = 3.0
 
     static let longest = 80
-    /// A new conversation begins after this many pictures. Each request sends
-    /// all of its pictures again, and that takes time.
-    static let pictures = 10
+    /// A new conversation begins after this many pictures.
+    var pictures = 16
 
     /// What happened since Start, in words.
     private var diary = [String]()
@@ -96,6 +105,9 @@ protocol Speaker: AnyObject {
     private var chatter = false
     /// Done at the first pause, before the sentence was surely over.
     private var quick = ""
+    /// What was last done without Claude, for “again”.
+    private var latest: [Move]?
+    private func plain(_ words: String) -> [Move]? { Instant.steps(words) ?? (Instant.again(words) ? latest : nil) }
     /// Has Claude's instructions read ahead of time. They are forgotten after five minutes.
     var warmth: (() async -> Usage?)?
     private var warmedAt = Date.distantPast
@@ -157,12 +169,12 @@ protocol Speaker: AnyObject {
                 await body.rest(Move.open(app: app).rest)
                 return try? await body.picture()
             }
-        } else if prepared == nil, Instant.move(words) == nil {
+        } else if prepared == nil, plain(words) == nil {
             preparedAt = Date()
             prepared = Task { [body] in try? await body.picture() }
         }
         // Enough to begin with. Only harmless steps happen before the end.
-        if !chatter, Instant.move(words) == nil, Self.worth(words, after: "") { draft(words) }
+        if !chatter, plain(words) == nil, Self.worth(words, after: "") { draft(words) }
     }
     private func draft(_ words: String, noted: Bool = false) {
         let gate = Gate()
@@ -200,11 +212,13 @@ protocol Speaker: AnyObject {
             return
         }
         guard state == .idle else { return }
-        guard let move = Instant.move(words) else { return draft(words) }
-        switch move {
+        guard let moves = plain(words) else { return draft(words) }
+        // Nothing is lost if more words follow.
+        guard moves.count == 1 else { return }
+        switch moves[0] {
         case .open, .scroll:
             quick = Words.plain(words)
-            instant(move, words)
+            instant(moves, words)
         default: break
         }
     }
@@ -233,7 +247,7 @@ protocol Speaker: AnyObject {
             if posing { speaker.hush() }
             return
         }
-        if let move = Instant.move(words) { return instant(move, words) }
+        if let moves = plain(words) { return instant(moves, words) }
         begin(words, gate: nil)
     }
     /// Ends everything at once. The answer to a request already sent is thrown away.
@@ -275,18 +289,32 @@ protocol Speaker: AnyObject {
 
     // MARK: Without Claude
 
-    private func instant(_ move: Move, _ words: String) {
+    private func instant(_ moves: [Move], _ words: String) {
         turn += 1
         let mine = turn
+        // It was opened while they were still talking.
+        let opened = ahead.map { .open(app: $0) == moves.first } == true ? prepared : nil
         prepared = nil
         ahead = nil
-        state = .working(Self.label(move))
+        state = .working(Self.label(moves[0]))
         diary.append("The owner said: \(words)")
         job = Task {
             do {
-                try await body.act(move)
-                guard turn == mine else { return }
-                diary.append("You \(move.told).")
+                for (i, move) in moves.enumerated() {
+                    if i == 0, moves.count > 1, await opened?.value != nil { diary.append("You \(move.told)."); continue }
+                    if i > 0 { guard await look(mine, nil, after: moves[i - 1]) != nil else { return } }
+                    guard turn == mine else { return }
+                    state = .working(Self.label(move))
+                    if case .find(let name, _) = move {
+                        guard let (_, spot) = try await found(name, mine), case let tap = Move.tap(x: spot.x + spot.width / 2, y: spot.y + spot.height / 2, times: 1, what: spot.text, commits: false),
+                              Rules.judge(tap) == .go, await body.front() != own else { throw Snag(words: "not clear") }
+                        guard turn == mine else { return }
+                        try await body.act(tap)
+                    } else { try await body.act(move) }
+                    guard turn == mine else { return }
+                    diary.append("You \(move.told).")
+                }
+                latest = moves
                 onNote?("done without Claude")
                 state = .idle
                 // They went on talking meanwhile.
@@ -308,6 +336,7 @@ protocol Speaker: AnyObject {
 
     private func begin(_ words: String, gate: Gate?, noted: Bool = false) {
         turn += 1
+        latest = nil
         let mine = turn
         let ready = Date().timeIntervalSince(preparedAt) < fresh ? prepared : nil
         prepared = nil
@@ -335,7 +364,7 @@ protocol Speaker: AnyObject {
         guard var picture = await look(mine, ready) else { return }
         var claude = brain(), shown = [(picture.width, picture.height)], plan: String?
         var before: [String]?, owed = [Outcome](), read = 0
-        if let saved, saved.shown.count < Self.pictures, Date().timeIntervalSince(saved.at) < stale {
+        if let saved, saved.shown.count < pictures, Date().timeIntervalSince(saved.at) < stale {
             claude = saved.brain.fork()
             shown = saved.shown + shown
             before = Array(diary[saved.known...])
@@ -359,6 +388,7 @@ protocol Speaker: AnyObject {
                 asked = words
                 if wrote { record() }
             }
+            if news.opening != nil || next != nil { news.hard = !steps.isEmpty || restarts > 0 || !Level.light(words) }
             if news.opening != nil {
                 midway = talking
                 news.opening = opening()
@@ -402,6 +432,17 @@ protocol Speaker: AnyObject {
             var newest = picture, stale = false, seen = picture
             /// An app was just opened, or a shortcut was pressed in it. Claude has seen neither.
             var opened = false, launched: Thumb?
+            /// A thing was found on a newer picture than Claude's.
+            var found = false
+            /// The part of a long text that was typed or said already.
+            var piece = "", typed: Move?
+            func partly(_ why: String) -> String {
+                guard let typed, !piece.isEmpty else { return why }
+                note(typed.told)
+                defer { piece = "" }
+                return why + " Of this text, only the first \(piece.count) characters were typed. They end with: “\(piece.suffix(60))”"
+            }
+            var landed = false
             var results = [Outcome](), given = 0, skip: String?, last: Move?, again = false, over: Reply?
 
             events: for await event in stream {
@@ -458,14 +499,20 @@ protocol Speaker: AnyObject {
                     await ear?.wait()
                     guard alive() else { return }
                     if !extra.isEmpty { skip = skip ?? "Not done. The owner just said something new. Read it first." }
-                    if opened, (try? call.move.get())?.launches != true { skip = skip ?? Self.unseen }
-                    if launched != nil { if case .success(.type) = call.move {} else { skip = skip ?? Self.unseen } }
-                    if let why = skip { results.append(Outcome(id: call.id, text: why, failed: true)); continue }
-                    count += 1
+                    let blind = (try? call.move.get())?.blind == true
+                    if blind, skip == Self.unseen { skip = nil }
+                    if opened, !blind, (try? call.move.get())?.launches != true { skip = skip ?? Self.unseen }
+                    if launched != nil, !blind { if case .success(.type) = call.move {} else { skip = skip ?? Self.unseen } }
+                    // Of a step in parts, only the last one is answered.
+                    if let why = skip { if !call.more { results.append(Outcome(id: call.id, text: partly(why), failed: true)) }; continue }
+                    if !call.more { count += 1 }
                     guard count <= Self.longest else { return await finish(mine, "This is taking too many steps, so I stopped.") }
-                    func turnedDown(_ why: String) { results.append(Outcome(id: call.id, text: why, failed: true)); skip = "Not done, because an earlier step wasn't." }
+                    func turnedDown(_ why: String) {
+                        if !call.more { results.append(Outcome(id: call.id, text: partly(why), failed: true)) }
+                        skip = call.more ? why : "Not done, because an earlier step wasn't."
+                    }
 
-                    let move: Move
+                    var move: Move
                     switch call.move {
                     case .failure(let refused):
                         onNote?("step not understood: \(call.name)")
@@ -473,17 +520,23 @@ protocol Speaker: AnyObject {
                         continue
                     case .success(let m): move = m
                     }
-                    onNote?("step: \(call.name)")
+                    if !call.more { onNote?("step: \(call.name)") }
                     if move != .ignore { chatter = false }
 
                     switch move {
+                    case .done(let line) where call.more:
+                        record()
+                        state = .working("Talking")
+                        piece += line + " "
+                        speaker.mutter(line)
+                        continue
                     case .done(let line):
                         record()
                         // It finished what it was told. New words are a new request.
                         await keep(mind, shown, results, think, call.id, saying: line, mine)
                         guard alive() else { return }
                         let next = extra
-                        await finish(mine, line)
+                        await finish(mine, line, whole: piece + line)
                         if !next.isEmpty, turn == mine { begin(next.joined(separator: " "), gate: nil) }
                         return
                     case .ignore:
@@ -529,6 +582,24 @@ protocol Speaker: AnyObject {
                     case .listen:
                         results.append(Outcome(id: call.id, text: "The owner has finished. That was all.", failed: false))
                         continue
+                    case .find(let name, let commits):
+                        record()
+                        if last != nil, await look(mine, nil, after: last, was: launched ?? newest.thumb) == nil { return }
+                        do {
+                            guard let (now, spot) = try await self.found(name, mine) else { return }
+                            opened = false
+                            launched = nil
+                            seen = now
+                            newest = now
+                            stale = false
+                            found = true
+                            move = .tap(x: spot.x + spot.width / 2, y: spot.y + spot.height / 2, times: 1, what: spot.text, commits: commits)
+                        } catch {
+                            guard alive() else { return }
+                            onNote?("not found by its words")
+                            turnedDown((error as? Snag)?.words ?? "The words on the screen couldn't be read. Use tap.")
+                            continue
+                        }
                     case .look(let seconds):
                         await body.rest(seconds)
                         results.append(Outcome(id: call.id, text: "Waited.", failed: false))
@@ -557,6 +628,8 @@ protocol Speaker: AnyObject {
                         }
                         stale = true
                     }
+                    // Its places are from a picture that is out of date.
+                    if found, move.aimed != nil, case .success(let asked) = call.move, asked == move, seen.thumb.share(picture.thumb) > 0.02 { turnedDown(Self.unseen); continue }
                     if opened || launched != nil {
                         guard let now = await look(mine, nil, after: last, was: launched ?? picture.thumb) else { return }
                         // The shortcut has to have opened something, or the text would land in the old place.
@@ -566,7 +639,7 @@ protocol Speaker: AnyObject {
                         seen = now
                         newest = now
                         stale = false
-                        if case .type = move { skip = Self.unseen }
+                        if case .type = move { landed = true }
                     }
                     if let why = await unsafe(move, seen: seen, newest: &newest, stale: stale, after: last) {
                         guard alive() else { return }
@@ -591,11 +664,19 @@ protocol Speaker: AnyObject {
                         continue
                     }
                     guard alive() else { return }
+                    stale = true
+                    last = move
+                    if case .type(let words, let into, let enter, let commits) = move {
+                        piece += words
+                        typed = .type(text: piece, into: into, enter: enter, commits: commits)
+                        if call.more { continue }
+                        move = typed!
+                        piece = ""
+                        if landed { skip = Self.unseen }
+                    }
                     note(move.told)
                     results.append(Outcome(id: call.id, text: text, failed: false))
                     if case .open = move { opened = true } else if move.leaps { skip = Self.unseen }
-                    stale = true
-                    last = move
                     // The next step may need what this one opened, such as a cursor.
                     if !move.keypad, !move.leaps { await body.rest(Self.settle(move)) }
                 }
@@ -604,6 +685,8 @@ protocol Speaker: AnyObject {
             think.cancel()
             peek.cancel()
             events = nil
+            // It broke off in the middle of a text.
+            _ = partly("")
 
             if !again { claude = mind }
             if again, over == nil {
@@ -620,8 +703,8 @@ protocol Speaker: AnyObject {
             }
             picture = fresh
             // What it has only just asked to see must reach it first.
-            let precious = results.contains { $0.closer != nil || $0.text.hasPrefix(Self.quote) } && shown.count < Self.pictures + 6
-            if over?.turned == true || shown.count >= Self.pictures, !precious || over?.turned == true {
+            let precious = results.contains { $0.closer != nil || $0.text.hasPrefix(Self.quote) } && shown.count < pictures + 6
+            if over?.turned == true || shown.count >= pictures, !precious || over?.turned == true {
                 if !extra.isEmpty { words += ". " + extra.joined(separator: ". "); extra = [] }
                 claude = brain()
                 before = nil
@@ -629,7 +712,9 @@ protocol Speaker: AnyObject {
                 news = News(opening: "", picture: picture)
             } else {
                 shown.append((picture.width, picture.height))
-                news = News(results: results, words: extra, picture: picture)
+                // A plan means a longer job, and new words or a surprise need a second thought.
+                let hard = plan != nil || !extra.isEmpty || results.contains { $0.failed || $0.closer != nil || $0.text != "Done." && $0.text != "Said." }
+                news = News(results: results, words: extra, hard: hard, picture: picture)
                 extra = []
             }
         }
@@ -671,6 +756,21 @@ protocol Speaker: AnyObject {
             if let last { if case .look = last {} else { await body.rest(max(0, last.rest - Self.settle(last))) } }
             return turn == mine ? await see(mine, ready) : nil
         }
+        if body.live {
+            // Every change arrives by itself. Still for a moment is still.
+            var waited = 0.06, calm = 0, old: Thumb?
+            await body.rest(waited)
+            while waited < 1.5 {
+                guard turn == mine else { return nil }
+                guard let now = try? await body.glimpse() else { break }
+                calm = old.map { now.share($0) < 0.004 } == true ? calm + 1 : 0
+                old = now
+                if calm >= 2, waited >= last.rest || was.map({ now.share($0) > 0.002 }) == true { break }
+                await body.rest(0.04)
+                waited += 0.04
+            }
+            return turn == mine ? await see(mine, nil) : nil
+        }
         var waited = min(last.rest, 0.15)
         await body.rest(waited)
         guard turn == mine, var now = await see(mine, nil) else { return nil }
@@ -684,6 +784,20 @@ protocol Speaker: AnyObject {
             if still, waited >= last.rest || was.map({ now.thumb.share($0) > 0.002 }) == true { break }
         }
         return turn == mine ? now : nil
+    }
+    /// Where these words are on the screen. Waits for them a little, because a
+    /// page may still be coming in.
+    private func found(_ name: String, _ mine: Int) async throws -> (Picture, Spot)? {
+        for attempt in 0..<7 {
+            if attempt > 0 { await body.rest(0.25) }
+            guard turn == mine else { return nil }
+            let (now, lines) = try await body.lines()
+            guard turn == mine else { return nil }
+            let all = Finder.match(name, lines)
+            if all.count == 1 { return (now, all[0]) }
+            if all.count > 1 { throw Snag(words: "Not done. These words are on the screen \(all.count) times. Look at the new picture and use tap.") }
+        }
+        throw Snag(words: "Not done. These words can't be found on the screen. Look at the new picture. The thing may be further down or have another name.")
     }
     private static let unseen = "Not done yet. Look at the new picture first."
     private func see(_ mine: Int, _ ready: Task<Picture?, Never>?) async -> Picture? {
@@ -702,7 +816,8 @@ protocol Speaker: AnyObject {
     private func charge(_ usage: Usage, _ served: String) {
         if usage.prompt > 0 { purse.charge(usage, model: served, day: today()) }
     }
-    private func finish(_ mine: Int, _ line: String, silent: Bool = false) async {
+    /// `whole` is the line with what was said of it already.
+    private func finish(_ mine: Int, _ line: String, whole all: String? = nil, silent: Bool = false) async {
         guard turn == mine else { return }
         extra = []
         events = nil
@@ -712,7 +827,7 @@ protocol Speaker: AnyObject {
         onPlan?(nil)
         if !line.isEmpty, !silent {
             state = .working("Talking")
-            diary.append("You said: \(line)")
+            diary.append("You said: \(all ?? line)")
             closing = true
             let whole = await speaker.say(line)
             if !whole { diary.append("The owner cut you short there.") }
@@ -759,7 +874,7 @@ protocol Speaker: AnyObject {
     }
     private static func label(_ move: Move) -> String {
         switch move {
-        case .tap, .hold: return "Tapping"
+        case .tap, .find, .hold: return "Tapping"
         case .drag: return "Dragging"
         case .scroll: return "Scrolling"
         case .type: return "Typing"

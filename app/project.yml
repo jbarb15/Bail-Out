@@ -39,7 +39,7 @@ targets:
         NSMicrophoneUsageDescription: Bail-Out listens for what you want done. Your voice stays on this iPad.
         NSSpeechRecognitionUsageDescription: Bail-Out turns your voice into words on this iPad.
         NSBonjourServices: ["_remotepairing-pairable-host._tcp", "_remotepairing._tcp"]
-        UIBackgroundModes: [audio, processing]
+        UIBackgroundModes: [audio, processing, screen-capture]
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).pairing.*"]
     dependencies:
       - sdk: SystemConfiguration.framework

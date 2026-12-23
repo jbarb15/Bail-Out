@@ -92,9 +92,20 @@ func testInstant() {
     same(Instant.move("Go home"), .press(Chord("home")!, times: 1, why: "home screen", commits: false))
     same(Instant.move("scroll down"), .scroll(.down, share: 0.4, x: 0.5, y: 0.5))
     same(Instant.move("Undo that."), .press(Chord("cmd+z")!, times: 1, why: "undo", commits: false))
-    for s in ["open my garden notes", "open Notes and write hello", "open a new tab", "open", "open the third link on this page", "scroll down to the references", "what is twelve times twelve", "undo the last three changes", "go to the next slide in my deck"] {
+    for s in ["open my garden notes", "open Notes and write hello", "open", "open the third link on this page", "scroll down to the references", "what is twelve times twelve", "undo the last three changes", "go to the next slide in my deck"] {
         expect(Instant.move(s) == nil, "\(s) -> \(String(describing: Instant.move(s)))")
     }
+    same(Instant.move("open a new tab"), .press(Chord("cmd+t")!, times: 1, why: "new tab", commits: false))
+    same(Instant.move("Tap on the Share button"), .find("share", commits: false))
+    for s in ["tap delete", "tap the blue one", "click the first link", "press on it", "tap wifi and then bluetooth", "press enter"] { expect(Instant.steps(s) == nil, s) }
+    func search(_ s: String, _ app: String, _ words: String) {
+        same(Instant.steps(s), [.open(app: app), .press(Chord("cmd+t")!, times: 1, why: "new tab", commits: false), .type(text: words, into: "address bar", enter: true, commits: false)])
+    }
+    search("Google red pandas", "safari", "red pandas")
+    search("Search for red pandas in Chrome, please", "chrome", "red pandas")
+    search("Open Safari and look up tide tables", "safari", "tide tables")
+    for s in ["search for red pandas", "google this", "open safari and search for", "google red pandas and open the first link", "look up my notes on google", "open google chrome"] { expect((Instant.steps(s) ?? []).count < 2, s) }
+    expect(Instant.again("Do it again, please") && Instant.again("more") && !Instant.again("more salt"))
     same(Instant.ahead("Open Notes and"), "notes")
     same(Instant.ahead("okay open OneNote and make a page"), "onenote")
     same(Instant.ahead("open google chrome then"), "google chrome")
@@ -205,7 +216,7 @@ func testTools() {
     // The list is valid JSON, and each field that is needed exists.
     let list = try! JSONSerialization.jsonObject(with: Data(Tools.offline.utf8)) as! [[String: Any]]
     same((try! JSONSerialization.jsonObject(with: Data(Tools.json.utf8)) as! [[String: Any]]).last?["type"] as? String, "web_search_20250305")
-    same(list.compactMap { $0["name"] as? String }, ["plan", "say", "tap", "type", "press", "scroll", "open_app", "hold", "drag", "zoom", "read_text", "look", "remember", "ask", "done", "ignore", "listen"])
+    same(list.compactMap { $0["name"] as? String }, ["plan", "say", "tap", "tap_text", "type", "press", "scroll", "open_app", "hold", "drag", "zoom", "read_text", "look", "remember", "ask", "done", "ignore", "listen"])
     for tool in list {
         let schema = tool["input_schema"] as! [String: Any]
         let fields = Set((schema["properties"] as! [String: Any]).keys)

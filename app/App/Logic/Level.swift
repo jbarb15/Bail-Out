@@ -19,6 +19,13 @@ enum Level: String, CaseIterable {
         }
     }
     static func effort(_ model: String) -> String { model == Level.fast.model ? "low" : "medium" }
+    /// A short, plain request that only needs to be found on the screen.
+    static func light(_ words: String) -> Bool {
+        let all = Words.pieces(words)
+        return all.count <= 8 && heavy.isDisjoint(with: all)
+    }
+    private static let heavy: Set<String> = ["why", "how", "what", "what's", "which", "who", "when", "where", "explain", "write", "draft", "essay", "plan", "compare", "best", "better", "good", "help", "fix", "solve", "answer",
+                                             "summarize", "summary", "figure", "make", "create", "find", "tell", "think", "check", "correct", "rewrite", "improve", "translate", "calculate", "ready", "finish", "need", "idea", "ideas", "should", "same", "similar"]
     /// Another model answers when this one won't. There is none behind Haiku.
     static func backed(_ model: String) -> Bool { model != Level.fast.model }
 }

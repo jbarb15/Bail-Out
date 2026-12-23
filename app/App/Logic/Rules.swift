@@ -33,6 +33,7 @@ enum Rules {
                 }
             }
             return commits || risky(what) ? .confirm(what) : .go
+        case .find(let words, let commits): return judge(.tap(x: 0, y: 0, times: 1, what: words, commits: commits))
         case .type(let text, let into, let enter, let commits):
             let field = Words.pieces(into)
             if !Set(field).isDisjoint(with: ["password", "passcode", "passwort", "pin", "passphrase", "otp"]) || Words.plain(into).contains("security code") { return .refuse("password") }

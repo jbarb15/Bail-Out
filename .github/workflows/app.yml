@@ -61,6 +61,7 @@ jobs:
           xcodebuild -project BailOut.xcodeproj -scheme BailOut -configuration Debug -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/sim ARCHS=arm64 ONLY_ACTIVE_ARCH=NO -quiet build
       - name: Take pictures
+        timeout-minutes: 9
         run: Tests/looks.sh
       - name: Keep the pictures on the looks branch
         working-directory: ${{ github.workspace }}

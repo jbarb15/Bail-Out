@@ -5,6 +5,8 @@ enum Heading: String, Equatable { case down, up, left, right }
 /// One step Bail-Out can take. Places are 0…1 of the screen as the owner sees it.
 enum Move: Equatable {
     case tap(x: Double, y: Double, times: Int, what: String, commits: Bool)
+    /// A tap on whatever has these words on it, once it is on the screen.
+    case find(String, commits: Bool)
     case hold(x: Double, y: Double, what: String)
     case drag(x1: Double, y1: Double, x2: Double, y2: Double, what: String)
     case scroll(Heading, share: Double, x: Double, y: Double)
@@ -29,6 +31,7 @@ enum Move: Equatable {
     var told: String {
         switch self {
         case .tap(_, _, let n, let what, _): return n > 1 ? "tapped \(what) \(n) times" : "tapped \(what)"
+        case .find(let words, _): return "tapped \(words)"
         case .hold(_, _, let what): return "held \(what)"
         case .drag(_, _, _, _, let what): return "dragged \(what)"
         case .scroll(let way, _, _, _): return "scrolled \(way.rawValue)"
@@ -54,7 +57,14 @@ enum Move: Equatable {
         case .type(_, _, let enter, _): return enter
         // Other keys are mostly made for typing next. A tap after one is checked against a new picture.
         case .press(let chord, _, _, _): return chord.key == "home"
-        case .tap, .say, .plan, .remember, .ask, .done, .ignore, .listen: return false
+        case .tap, .find, .say, .plan, .remember, .ask, .done, .ignore, .listen: return false
+        }
+    }
+    /// Works on a page that nobody has seen yet, because it looks for itself.
+    var blind: Bool {
+        switch self {
+        case .find, .read, .look: return true
+        default: return false
         }
     }
     /// Does no harm if the owner's sentence ends another way. Only finds the
@@ -63,6 +73,7 @@ enum Move: Equatable {
         switch self {
         case .open, .scroll, .look, .zoom, .plan: return true
         case .press(let chord, let times, _, let commits): return !commits && times == 1 && ["home", "cmd+l", "cmd+t", "cmd+f"].contains(chord.name)
+        case .find(let words, let commits): return Move.tap(x: 0, y: 0, times: 1, what: words, commits: commits).mild
         case .tap(_, _, let times, let what, let commits):
             return !commits && times == 1 && Rules.judge(self) == .go && Self.lasting.isDisjoint(with: Words.pieces(what))
         default: return false
@@ -95,7 +106,7 @@ enum Move: Equatable {
     var rest: Double {
         switch self {
         case .open: return 0.9
-        case .tap, .hold: return 0.4
+        case .tap, .find, .hold: return 0.4
         case .drag, .scroll: return 0.25
         case .type(_, _, let enter, _): return enter ? 0.6 : 0.15
         case .press(let chord, _, _, _): return chord.leaps ? 0.45 : 0.15
@@ -169,6 +180,7 @@ enum Tools {
             guard let p = place("x", "y") else { return no(off) }
             guard !text("target").isEmpty else { return no("Say in target what you are tapping.") }
             return .success(.tap(x: p.0, y: p.1, times: min(max(Int(number("times") ?? 1), 1), 3), what: text("target"), commits: commits()))
+        case "tap_text": return text("words", 80).isEmpty ? no("Give the words on it.") : .success(.find(text("words", 80), commits: commits()))
         case "hold":
             guard let p = place("x", "y") else { return no(off) }
             return .success(.hold(x: p.0, y: p.1, what: text("target")))
@@ -230,9 +242,11 @@ enum Tools {
             tool("tap", "Tap the center of one thing on the newest picture.",
                  [("target", words("what it is, by the words on it")), ("x", x), ("y", y), ("times", whole("2 for a double tap, 3 to select a paragraph")), ("commits", commits)],
                  ["target", "x", "y", "commits"]),
+            tool("tap_text", "Tap the thing with these words on it: a button, a tab, a row of a list. Bail-Out finds it by itself and waits until it is there, so this also works for pages that open only through your earlier steps. Give several in one answer to go through several pages at once. Not for icons without words, or when the same words are there twice.",
+                 [("words", words("the words exactly as they stand on it, such as Wi-Fi or New Document")), ("commits", commits)], ["words", "commits"]),
             tool("type", "Type into the field that has the cursor. Tap the field first if it doesn't have it.",
-                 [("field", words("which field, by its label")), ("text", words("exactly what to type, with line breaks where they belong")),
-                  ("enter", ["type": "boolean", "description": "press Return afterwards"]), ("commits", commits)], ["field", "text", "commits"]),
+                 [("field", words("which field, by its label")), ("commits", commits), ("enter", ["type": "boolean", "description": "press Return afterwards"]),
+                  ("text", words("exactly what to type, with line breaks where they belong"))], ["field", "commits", "text"]),
             tool("press", "Press a key or a shortcut, such as enter, backspace, escape, tab, down, cmd+b, cmd+z, cmd+a, cmd+c, cmd+v, cmd+n, cmd+f or cmd+l. home goes to the Home Screen.",
                  [("keys", words("the keys, joined with +")), ("effect", words("what it does here, in a few words")), ("times", whole("how often, for example for backspace or an arrow")), ("commits", commits)],
                  ["keys", "effect", "commits"]),

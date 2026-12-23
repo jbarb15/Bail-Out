@@ -1,4 +1,5 @@
 import UIKit
+import Vision
 
 /// Carries steps out on this iPad.
 @MainActor final class IPadBody: Body {
@@ -12,30 +13,50 @@ import UIKit
     private var wide: Bool?
     private var pasted: (text: String, field: String, at: Date)?
     /// Milliseconds each picture took, for the report.
-    private var times = [Int]()
+    private var times = [Int](), quick = [Int](), reads = [Int]()
+    /// The shared screen, if the owner allowed it.
+    let view = Live()
+    var live: Bool { view.trusted }
+    /// When the last step began. A frame from before it says nothing about it.
+    private var acted = 0.0
 
     init(_ hands: Hands, reconnect: @escaping () async throws -> Hands) {
         self.hands = hands
         self.reconnect = reconnect
     }
     var speed: String {
-        guard !times.isEmpty else { return "no pictures" }
-        let sorted = times.sorted()
-        return "\(times.count) pictures, usually \(sorted[sorted.count / 2]) ms, at most \(sorted.last!) ms"
+        func line(_ all: [Int], _ name: String) -> String {
+            let sorted = all.sorted()
+            return sorted.isEmpty ? "no \(name)" : "\(all.count) \(name), usually \(sorted[sorted.count / 2]) ms, at most \(sorted.last!) ms"
+        }
+        return [line(quick, "live pictures"), line(times, "screenshots"), line(reads, "times the words were read")].joined(separator: "; ")
     }
 
     // MARK: Looking
 
     func picture() async throws -> Picture {
+        let start = Date()
+        if live {
+            async let pid = front()
+            let way = await hands.way()
+            if let image = await view.image(way: way, since: acted), let small = await Task.detached(priority: .userInitiated, operation: { Shot.picture(image) }).value {
+                let pid = await pid
+                quick.append(Int(Date().timeIntervalSince(start) * 1000))
+                wide = small.width > small.height
+                return Picture(jpeg: small.jpeg, width: small.width, height: small.height, thumb: small.thumb, app: pid.flatMap { apps[$0] }, full: image, front: pid)
+            }
+            _ = await pid
+        }
         for attempt in 0..<2 {
             let hands = hands, began = Date()
             async let front = front()
             let shot = await hands.screenshot()
-            if let png = shot.png, let small = await Task.detached(priority: .userInitiated, operation: { Shot.picture(png) }).value {
+            if let image = shot.png.flatMap(Shot.image), let small = await Task.detached(priority: .userInitiated, operation: { Shot.picture(image) }).value {
                 let pid = await front
                 times.append(Int(Date().timeIntervalSince(began) * 1000))
                 wide = small.width > small.height
-                return Picture(jpeg: small.jpeg, width: small.width, height: small.height, thumb: small.thumb, app: pid.flatMap { apps[$0] }, full: png, front: pid)
+                if view.on { await view.check(small.thumb, wide: small.width > small.height, way: await hands.way()) }
+                return Picture(jpeg: small.jpeg, width: small.width, height: small.height, thumb: small.thumb, app: pid.flatMap { apps[$0] }, full: image, front: pid)
             }
             _ = await front
             try Task.checkCancellation()
@@ -45,9 +66,38 @@ import UIKit
         }
         throw Snag(words: "no picture")
     }
+    func glimpse() async throws -> Thumb {
+        if let thumb = await view.thumb() { return thumb }
+        return try await picture().thumb
+    }
+    func lines() async throws -> (picture: Picture, lines: [Spot]) {
+        let now = try await picture(), start = Date()
+        guard let image = Shot.whole(now) else { throw Snag(words: "The words on the screen can't be read now. Use tap.") }
+        let found: [Spot]
+        do { found = try await Task.detached(priority: .userInitiated) { try Self.read(image) }.value } catch {
+            onNote?("words not read: \((error as NSError).domain) \((error as NSError).code)")
+            throw Snag(words: "The words on the screen can't be read now. Use tap.")
+        }
+        reads.append(Int(Date().timeIntervalSince(start) * 1000))
+        return (now, found)
+    }
+    /// Reads the words in a picture, on this iPad.
+    nonisolated private static func read(_ image: CGImage) throws -> [Spot] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        // Names of buttons aren't sentences.
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { line in
+            guard let text = line.topCandidates(1).first?.string else { return nil }
+            let box = line.boundingBox
+            // Vision counts from the bottom.
+            return Spot(text: text, x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
+        }
+    }
     func closer(_ picture: Picture, x: Double, y: Double, width: Double, height: Double) async -> Data? {
-        guard let png = picture.full else { return nil }
-        return await Task.detached(priority: .userInitiated) { Shot.closer(png, CGRect(x: x, y: y, width: width, height: height)) }.value
+        guard let image = Shot.whole(picture) else { return nil }
+        return await Task.detached(priority: .userInitiated) { Shot.closer(image, CGRect(x: x, y: y, width: width, height: height)) }.value
     }
     /// About 5,000 words.
     private static let most = 30_000
@@ -89,6 +139,7 @@ import UIKit
 
     func act(_ move: Move) async throws {
         let began = Date(), hold = hands.leash.hold()
+        acted = ProcessInfo.processInfo.systemUptime
         let answer: Hands.Answer
         switch move {
         case .tap(let x, let y, let times, _, _):
@@ -107,7 +158,7 @@ import UIKit
             answer = chord.key == "home" ? await hands.home(hold: hold) : await hands.chord(chord.name, times: times, hold: hold)
         case .open(let app):
             answer = try await open(app, hold)
-        case .look, .zoom, .read, .say, .plan, .remember, .ask, .done, .ignore, .listen: return
+        case .look, .find, .zoom, .read, .say, .plan, .remember, .ask, .done, .ignore, .listen: return
         }
         guard !answer.ok else {
             onNote?("done in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
@@ -160,5 +211,8 @@ import UIKit
         onNote?("no app with that name")
         throw Snag(words: "There is no app called \(name) on this iPad. Try its exact name, or look for it on the Home Screen.")
     }
-    func close() async { await hands.close() }
+    func close() async {
+        view.stop()
+        await hands.close()
+    }
 }

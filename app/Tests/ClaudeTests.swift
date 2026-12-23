@@ -20,9 +20,9 @@ final class FakePost: Post {
 }
 /// The events of an answer, as Anthropic sends them.
 enum SSE {
-    static func answer(_ blocks: [[String]], stop: String = "tool_use", model: String = "claude-haiku-5-5", end: Bool = true) -> [String] {
+    static func answer(_ blocks: [[String]], stop: String = "tool_use", model: String = "claude-haiku-5-5", end: Bool = true, id: String = "msg_1") -> [String] {
         var out = [#"event: message_start"#,
-                   "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"\(model)\",\"usage\":{\"input_tokens\":12,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":2500,\"output_tokens\":1}}}",
+                   "data: {\"type\":\"message_start\",\"message\":{\"id\":\"\(id)\",\"model\":\"\(model)\",\"usage\":{\"input_tokens\":12,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":2500,\"output_tokens\":1}}}",
                    "event: ping", #"data: {"type":"ping"}"#]
         for (i, block) in blocks.enumerated() {
             out.append("data: {\"type\":\"content_block_start\",\"index\":\(i),\"content_block\":\(block[0])}")
@@ -42,12 +42,15 @@ func shot(_ gray: UInt8 = 200, app: String? = nil, front: Int32? = 7) -> Picture
     Picture(jpeg: Data([1, 2, 3, gray]), width: 1180, height: 820, thumb: Thumb(cells: [UInt8](repeating: gray, count: Thumb.across * Thumb.down)), app: app, front: front)
 }
 
+/// An account without threads, where every request has the whole conversation.
+func alone() -> Ways { let w = Ways(); w.threads = false; return w }
+
 func testClaude() async throws {
     let tap = SSE.tool("toolu_1", "tap", #"{"target": "Bo"#, #"ld", "y": 410,"#, #" "x": 590, "commits": false}"#)
     func ask(_ answers: [FakePost.Answer], model: String = Level.fast.model, news: News = News(opening: "hi", picture: shot())) async -> (post: FakePost, calls: [Call], reply: Result<Reply, Error>) {
         let post = FakePost(answers)
         var calls = [Call]()
-        let claude = Claude(model: model, post: post, pause: { _ in })
+        let claude = Claude(model: model, post: post, ways: alone(), pause: { _ in })
         do { let reply = try await claude.next(news) { calls.append($0) }; return (post, calls, .success(reply)) } catch { return (post, calls, .failure(error)) }
     }
     func fault(_ r: Result<Reply, Error>) -> BrainFault? { if case .failure(let e) = r { return e as? BrainFault }; return nil }
@@ -56,7 +59,7 @@ func testClaude() async throws {
     // Two requests of one conversation.
     let post = FakePost([.ok(SSE.answer([SSE.thought, tap, SSE.tool("toolu_2", "press", #"{"keys":"cmd+b","effect":"bold","commits":false}"#)])),
                          .ok(SSE.answer([SSE.tool("toolu_3", "done", #"{"say":"It's bold."}"#)]))])
-    let claude = Claude(model: Level.fast.model, post: post)
+    let claude = Claude(model: Level.fast.model, post: post, ways: alone())
     var calls = [Call]()
     let reply = try await claude.next(News(opening: "Make it “bold”\nplease", picture: shot())) { calls.append($0) }
     same(calls.map(\.id), ["toolu_1", "toolu_2"])
@@ -71,7 +74,7 @@ func testClaude() async throws {
     same((first["output_config"] as? [String: String])?["effort"], "low")
     same((first["cache_control"] as? [String: String])?["type"], "ephemeral")
     expect(first["temperature"] == nil && first["tool_choice"] == nil && first["fallbacks"] == nil && post.betas[0] == nil)
-    same((first["tools"] as? [Any])?.count, 18)
+    same((first["tools"] as? [Any])?.count, 19)
     let one = first["messages"] as! [[String: Any]], two = second["messages"] as! [[String: Any]]
     same(one.count, 1)
     same(two.map { $0["role"] as! String }, ["user", "assistant", "user"])
@@ -91,7 +94,7 @@ func testClaude() async throws {
 
     // A copy goes on by itself, and the first one knows nothing of it.
     let twoPost = FakePost((0..<3).map { _ in .ok(SSE.answer([tap])) })
-    let root = Claude(model: Level.fast.model, post: twoPost)
+    let root = Claude(model: Level.fast.model, post: twoPost, ways: alone())
     let rootReply = try await root.next(News(opening: "one", picture: shot())) { _ in }
     same(rootReply.calls, ["toolu_1"])
     let branch = root.fork()
@@ -113,7 +116,7 @@ func testClaude() async throws {
     let body = object(smart.post.sent[0])
     same(body["fallbacks"] as? String, "default")
     same((body["output_config"] as? [String: String])?["effort"], "medium")
-    same(smart.post.betas[0], "server-side-fallback-2026-07-01")
+    same(smart.post.betas[0], "server-side-fallback-2026-07-01,mid-conversation-output-config-2026-07-01")
     let smartest = object(await ask([.ok(SSE.answer([tap], model: "claude-opus-5-6"))], model: Level.smartest.model).post.sent[0])
     expect(smartest["model"] as? String == "claude-opus-5-6" && smartest["fallbacks"] as? String == "default")
     let turned = await ask([.ok(SSE.answer([[#"{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}}"#], tap], model: "claude-sonnet-5"))], model: Level.smart.model)

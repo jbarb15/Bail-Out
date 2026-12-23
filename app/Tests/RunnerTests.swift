@@ -25,6 +25,18 @@ import Foundation
         onAct?(move)
         if slow > 0 { try? await Task.sleep(for: .seconds(slow)) }
     }
+    /// What can be read on the screen, one after another. The last one stays.
+    var texts: [[Spot]] = [[]], reads = 0
+    nonisolated func lines() async throws -> (picture: Picture, lines: [Spot]) { try await reading() }
+    func reading() async throws -> (picture: Picture, lines: [Spot]) {
+        reads += 1
+        return (try await see(), texts.count > 1 ? texts.removeFirst() : texts[0])
+    }
+    nonisolated var live: Bool { get { MainActor.assumeIsolated { alive } } set { MainActor.assumeIsolated { alive = newValue } } }
+    private var alive = false
+    var glimpses: [UInt8] = [200]
+    nonisolated func glimpse() async throws -> Thumb { await glance() }
+    func glance() -> Thumb { shot(glimpses.count > 1 ? glimpses.removeFirst() : glimpses[0]).thumb }
     var text = "All the words.", closer: Data? = Data([7])
     nonisolated func closer(_ picture: Picture, x: Double, y: Double, width: Double, height: Double) async -> Data? { await closer }
     nonisolated func words(all: Bool) async throws -> String { try await copy(all) }
@@ -51,7 +63,7 @@ import Foundation
 }
 /// Follows a script. Each answer is a list of steps, after a wait.
 @MainActor final class Script {
-    enum Line { case steps([Move]), after(Double, [Move]), refused, fault(BrainFault), partly([Move], BrainFault), turned([Move]) }
+    enum Line { case steps([Move]), after(Double, [Move]), refused, fault(BrainFault), partly([Move], BrainFault), turned([Move]), parts([(Move, Bool)]) }
     var lines: [Line], news = [News](), brains = 0, cancelled = 0
     init(_ lines: [Line]) { self.lines = lines }
     func make() -> Brain { brains += 1; return FakeBrain(self) }
@@ -71,6 +83,13 @@ final class FakeBrain: Brain {
         case .fault(let f): end = f
         case .partly(let s, let f): steps = s; end = f
         case .turned(let s): steps = s; turned = true
+        case .parts(let all):
+            // Parts of one step, a little apart.
+            for (move, more) in all {
+                step(Call(id: "0", name: "step", move: .success(move), more: more))
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            return Reply(usage: Usage(input: 100, output: 10), model: Level.fast.model, calls: ["0"])
         }
         do { try await Task.sleep(for: .seconds(wait)) } catch { await MainActor.run { script.cancelled += 1 }; throw CancellationError() }
         for (i, move) in steps.enumerated() { step(Call(id: "\(i)", name: "step", move: .success(move))) }
@@ -110,11 +129,11 @@ final class FakeBrain: Brain {
 
     // The next request knows about the last one.
     s.script.lines = [.steps([.done("Bold.")])]
-    s.runner.heard("now make it bold")
+    s.runner.heard("now make it larger")
     await idle(s)
     // In the same conversation, with the end of the last answer.
     same(s.script.news.last?.results.map(\.id), ["0"])
-    same(s.script.news.last?.opening?.contains("now make it bold"), true)
+    same(s.script.news.last?.opening?.contains("now make it larger"), true)
     same(s.script.news.last?.opening?.contains("since_then"), false)
     // What happened without Claude is told.
     s.script.lines = [.steps([.done("Red.")])]
@@ -325,14 +344,14 @@ final class FakeBrain: Brain {
     same(s.script.news.count, 0)
     expect(s.speaker.said.first?.contains("limit") == true)
 
-    // Many steps, in several conversations of ten pictures.
+    // Many steps, in several conversations of sixteen pictures.
     s = set((0..<100).map { _ in .steps([type("a")]) })
     s.runner.heard("type some letters for me")
     await idle(s)
     same(s.body.acts.count, Runner.longest)
     same(s.speaker.said.count, 1)
-    same(s.script.brains, 9)
-    expect(s.script.news[10].opening?.contains("Don't repeat") == true)
+    same(s.script.brains, 6)
+    expect(s.script.news[16].opening?.contains("Don't repeat") == true)
 
     // Not meant for Bail-Out: nothing touched, nothing said, not remembered.
     s = set([.steps([.ignore]), .steps([.done("ok")])])
@@ -439,6 +458,7 @@ final class FakeBrain: Brain {
     s = set([.steps([.plan("Goal: A trip page\nSteps: open, write"), .say("Let me look."), .remember("They like blue."), type("a")])] + (0..<12).map { _ in .steps([type("b")]) } + [.steps([.done("ok")])])
     var goals = [String?](), facts = [String]()
     s.runner.onPlan = { goals.append($0) }
+    s.runner.pictures = 10
     s.runner.onFact = { facts.append($0) }
     s.runner.facts = { facts }
     s.runner.heard("get me ready for the trip")

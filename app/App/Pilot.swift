@@ -19,6 +19,8 @@ import UIKit
     @Published private(set) var goal: String?
     @Published var level: Level { didSet { memory.set(level.rawValue, forKey: "level") } }
     @Published var speaker: String { didSet { memory.set(speaker, forKey: "voice") } }
+    /// Whether iPadOS is asked to share the screen at Start.
+    @Published var watches: Bool { didSet { memory.set(watches, forKey: "watches") } }
     /// What the owner asked it to remember. Shown in Settings.
     @Published private(set) var facts: [String] { didSet { memory.set(facts, forKey: "facts") } }
     let voices = VoiceStore()
@@ -41,6 +43,7 @@ import UIKit
     init() {
         level = Level(rawValue: memory.string(forKey: "level") ?? "") ?? .smart
         speaker = memory.string(forKey: "voice") ?? VoiceStore.voices[0].0
+        watches = memory.object(forKey: "watches") as? Bool ?? true
         facts = memory.stringArray(forKey: "facts") ?? []
         purse = Purse(limit: memory.object(forKey: "limit") as? Double ?? 0.5, spent: memory.double(forKey: "spent"), day: memory.string(forKey: "day") ?? "")
         purse.turn(to: Purse.today())
@@ -191,6 +194,14 @@ import UIKit
         self.body = body
         try await measure(hands, body)
         guard round == mine else { return }
+        if watches {
+            stage = .starting("iPadOS asks if Bail-Out may see the screen. Share the entire screen, or cancel to go without.")
+            body.view.onNote = { [weak self] in self?.note($0) }
+            // A screenshot tells whether what comes in is right, and which way up it is.
+            if await body.view.start(), round == mine { _ = try? await body.picture() }
+            guard round == mine else { return body.view.stop() }
+            stage = .starting("Nearly there…")
+        }
         async let warm = hands.warm()
         async let names = hands.loadNames()
         note("touch and keys ready: \(await warm), app names ready: \(await names)")
@@ -281,6 +292,11 @@ import UIKit
                 // About every two seconds.
                 deaf += 1
                 if deaf % 50 == 1 { ears.revive(); Awake.revive() }
+                // Hearing matters more than seeing quickly.
+                if deaf == 100, let view = body?.view, view.on {
+                    note("live view ended, because the microphone gave nothing")
+                    view.stop()
+                }
                 if deaf > 750 {
                     note("no sound from the microphone")
                     return await end("The microphone stopped. Press Start again.", saying: "I can't hear anymore.")
