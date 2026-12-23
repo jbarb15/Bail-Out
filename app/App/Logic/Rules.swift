@@ -41,7 +41,7 @@ enum Rules {
         let all = Words.pieces(what).filter { $0 != "the" }
         if let first = all.first, harmless.contains(first), all.count <= 2 || all.count == 3 && all.last == "button" { return false }
         let line = " " + all.prefix(5).joined(separator: " ") + " "
-        return all.prefix(all.count <= 4 ? 4 : 3).contains(where: risky.contains) || phrases.contains { line.contains(" " + $0 + " ") }
+        return all.prefix(all.count <= 4 ? 4 : 2).contains(where: risky.contains) || phrases.contains { line.contains(" " + $0 + " ") }
     }
     /// 13 to 19 digits that pass the check every card number passes.
     static func looksLikeCard(_ text: String) -> Bool {

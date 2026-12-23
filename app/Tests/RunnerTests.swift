@@ -199,12 +199,12 @@ final class FakeBrain: Brain {
     same(s.script.cancelled, 1)
     expect(s.script.news[1].opening != nil && s.script.news[1].picture.thumb.cells[0] == 90)
     // It changed after the first of two taps.
-    s = set([.steps([tap("one"), tap("two")]), .steps([.done("ok")])])
+    s = set([.steps([tap("title"), tap("menu")]), .steps([.done("ok")])])
     s.runner.glance = 50
     s.body.grays = [200, 90]
     s.runner.heard("tap both of the things there")
     await idle(s)
-    same(s.body.acts, [tap("one")])
+    same(s.body.acts, [tap("title")])
     expect(s.script.news[1].results[1].text.contains("changed"))
     // A keypad doesn't move, so its keys need no new look.
     s = set([.steps([tap("1"), tap("2"), tap("+")]), .steps([.done("ok")])])
