@@ -110,6 +110,15 @@ func testFinder() async {
     await idle(s)
     expect(s.script.news.last?.opening?.contains("You said: First this. Then that.") == true)
 
+    // Cut short in the middle of it.
+    s = set([.steps([type("a")]), .parts([(.done("First this."), true), (.done("Then that."), false)]), .steps([.done("")])])
+    s.runner.heard("tell me something about all of this")
+    for _ in 0..<400 where s.speaker.said.isEmpty { try? await Task.sleep(for: .milliseconds(2)) }
+    s.runner.heard("no the other one I meant")
+    await idle(s)
+    same(s.speaker.said, ["First this."])
+    expect(s.script.news.last?.results.first?.text.contains("heard this much: “First this.") == true)
+
     // Little thought where little is needed.
     s = set([.steps([.open(app: "Notes")]), .steps([.read(all: true)]), .steps([type("a")]), .refused, .steps([type("b")]), .steps([.done("")])])
     s.runner.heard("show me the second note")

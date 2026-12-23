@@ -437,9 +437,10 @@ protocol Speaker: AnyObject {
             /// The part of a long text that was typed or said already.
             var piece = "", typed: Move?
             func partly(_ why: String) -> String {
-                guard let typed, !piece.isEmpty else { return why }
-                note(typed.told)
+                guard !piece.isEmpty else { return why }
                 defer { piece = "" }
+                guard let typed else { return why + " The owner has heard this much: “\(piece.suffix(200))”" }
+                note(typed.told)
                 return why + " Of this text, only the first \(piece.count) characters were typed. They end with: “\(piece.suffix(60))”"
             }
             var landed = false
@@ -672,6 +673,7 @@ protocol Speaker: AnyObject {
                         if call.more { continue }
                         move = typed!
                         piece = ""
+                        typed = nil
                         if landed { skip = Self.unseen }
                     }
                     note(move.told)

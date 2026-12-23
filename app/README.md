@@ -1,10 +1,10 @@
 # Bail-Out, the app
 
 - `App/Logic/`: everything that needs no iPad. `Cutter` finds where a request
-  ends, `Instant` carries out plain commands without Claude, `Claude` streams its
+  ends, `Instant` carries out plain commands without Claude, `Finder` finds buttons by their words, `Claude` streams its
   steps, `Runner` checks each step and carries it out, `Rules` decides what needs
   a yes and what is never done, `Purse` counts the money.
-- `App/`: the iPad side. `Ears` and `Voice`, `Hands` (the engine), `IPadBody`
+- `App/`: the iPad side. `Ears` and `Voice`, `Live` (the shared screen), `Hands` (the engine), `IPadBody`
   (steps on this iPad), `Session` (pairing and connection), `Pilot` (Start to
   End) and the screens.
 - `Engine/`: the connection to iPadOS in Rust. `loopback.rs` answers WireGuard,
@@ -18,7 +18,8 @@ on the `builds` branch. An installer signs it with a free Apple Account. That
 lasts 7 days.
 
 **Leaves the iPad:** the words of a request and pictures of the screen, only to
-Anthropic and only while a request is worked on. Also Apple's developer image,
+Anthropic and only while a request is worked on. Anthropic keeps the conversation
+ready for some minutes, so that old pictures aren't sent again. Also Apple's developer image,
 when it's missing: from a public GitHub mirror, checked against fixed digests,
 and Apple's signing server. Sound never leaves it. The key is in the Keychain.
 

@@ -27,12 +27,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[all]')
     strategy:
       matrix:
-        part: [0, 1, 2]
+        part: [0, 1, 2, 3, 4]
     runs-on: xcode-27
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: python3 Tests/mutate.py ${{ matrix.part }} 3
+      - run: python3 Tests/mutate.py ${{ matrix.part }} 5
 
   # The app's screens, in a simulated iPad. It can't be paired, so it only shows
   # what the app looks like.
@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry

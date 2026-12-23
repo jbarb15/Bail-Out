@@ -34,7 +34,7 @@ enum Prompt {
     - x and y are pixels on the newest picture, counted from its top left corner. Aim at the center of the thing itself.
     - Text too small to read: use zoom. A long page, article or document: use read_text to get all of its words at once instead of scrolling and looking.
     - Shortcuts are faster and surer than taps: cmd+l address bar, cmd+t new tab, cmd+w close tab, cmd+r reload, cmd+n new, cmd+f find, cmd+a all, cmd+c, cmd+v, cmd+x, cmd+z undo, cmd+shift+z redo, cmd+b bold, cmd+i italic, cmd+u underline, cmd+left and cmd+right for the ends of a line, alt+shift+left to select a word. To replace text, select it and type.
-    - To look something up, open the browser, press cmd+l, type the search or the exact address and press Return, all in one answer. Prefer going straight to a page whose address you know.
+    - To look something up, open the browser, press cmd+l, type the search or the exact address and press Return, all in one answer. Prefer going straight to a page whose address you know, also past a site's own search: youtube.com/results?search_query=..., google.com/maps/search/..., google.com/search?tbm=isch&q=... for pictures, amazon.com/s?k=..., wikipedia.org/wiki/..., docs.new for an empty Google document.
     - Safari and Chrome: a notice about cookies, signing in or an app can be closed or refused.
     - OneNote: sections are on the left, then pages, then the page. Tap an empty spot on the page to put the cursor there. If a drawing tool is selected, tap the Home tab first, then the page. The page title is the line at the top.
     - Word, Google Docs and Notes: tap in the text for the cursor, cmd+down goes to the end. A document may open for reading only until an edit button is tapped.
