@@ -111,21 +111,28 @@ async fn copied(link: &mut Link, all: bool) -> Result<Option<String>, String> {
         .await.map_err(|e| format!("pasteboard service: {e:?}"))?;
     let before = pasteboard.get(GENERAL_PASTEBOARD).await.map_err(|e| format!("pasteboard: {e:?}"))?;
     let (steps, leave) = copy_steps(all);
-    perform(link, Input::Keys(steps)).await?;
+    let pressed = perform(link, Input::Keys(steps)).await;
     let mut found = None;
     for _ in 0..8 {
+        if pressed.is_err() { break; }
         tokio::time::sleep(Duration::from_millis(120)).await;
         if link.stop.raised() { break; }
-        let now = pasteboard.get(GENERAL_PASTEBOARD).await.map_err(|e| format!("pasteboard: {e:?}"))?;
+        // One that doesn't answer isn't waited for.
+        let Ok(Ok(now)) = tokio::time::timeout(Duration::from_millis(1500), pasteboard.get(GENERAL_PASTEBOARD)).await else { break };
         // Copying the same words again is a change too.
         if now.change_count != before.change_count { found = now.text(); break; }
     }
-    if !leave.is_empty() { perform(link, Input::Keys(leave)).await?; }
+    // Whatever happened, also after a stop: with everything still selected, the next key would replace it all.
+    if let Some(keys) = link.keys.as_mut() {
+        for step in &leave {
+            if let Step::Key(usage, state) = *step { let _ = tokio::time::timeout(Duration::from_millis(500), keys.send_keyboard(usage, state)).await; }
+        }
+    }
     if found.is_some() {
         if let Some(old) = before.text().filter(|old| !old.is_empty()) { let _ = pasteboard.set_text(&old, GENERAL_PASTEBOARD).await; }
     }
     if link.stop.raised() { return Err(STOPPED.into()); }
-    Ok(found)
+    pressed.map(|()| found)
 }
 
 /// The selected text of the app in front, or all of it, as {"ok":true,"text":…,"cut":…}. No "text" when nothing was copied.
@@ -138,7 +145,7 @@ pub unsafe extern "C" fn bail_copied(device: *mut RRDevice, all: bool, most: u32
         let mut link = device.link.lock().unwrap_or_else(|e| e.into_inner());
         if link.stop.raised() { return Err(STOPPED.to_string()); }
         device.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(8), copied(&mut link, all)).await.unwrap_or_else(|_| Err("copying timed out".into()))
+            tokio::time::timeout(Duration::from_secs(20), copied(&mut link, all)).await.unwrap_or_else(|_| Err("copying timed out".into()))
         })
     });
     c_string(match result {

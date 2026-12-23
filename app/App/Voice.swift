@@ -92,7 +92,10 @@ import AVFoundation
         guard round == mine else { return }
         // The room is a little behind.
         try? await Task.sleep(for: .seconds(0.15))
-        if round == mine { line = nil }
+        guard round == mine else { return }
+        // It may have been paused in its very last moment.
+        pause(false)
+        line = nil
     }
 
     /// How much there is to hear. Filled from the voice's own thread.

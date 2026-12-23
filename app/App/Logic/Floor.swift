@@ -58,9 +58,11 @@ struct Floor {
         }
         if !words.isEmpty {
             if !Echo.only(words, of: line) { held = nil; return .yield(skip: 0) }
-            // The owner may well answer in the same words. The echo of a paused voice doesn't go on.
-            if now - since > 0.9 { held = nil; return .yield(skip: 0) }
-        } else if now - since > 1.5, quiet > 0.4 || now - since > 3 {
+            // The owner may well answer in the same words. Then the sound went on
+            // after the voice was paused, which its echo doesn't.
+            if now - since > 0.9, now - quiet > since + 0.3 { held = nil; return .yield(skip: 0) }
+        }
+        if now - since > 1.5, quiet > 0.4 || now - since > 3 {
             held = nil
             return .resume
         }

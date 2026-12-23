@@ -142,6 +142,7 @@ final class Ears: @unchecked Sendable {
             lock.withLock { round += 1; queued = 0 }
             do {
                 try AVAudioSession.sharedInstance().setActive(true)
+                mouth.stop()
                 try listen()
                 note("microphone restarted")
             } catch { note("microphone lost: \(Transcript.short(error))") }

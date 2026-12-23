@@ -27,8 +27,9 @@ final class Transcript: @unchecked Sendable {
             heard.forget(at: since.map { max(0, fed - max(0, fedAt - $0)) } ?? fed)
             return self.analyzer
         }
-        // Otherwise the engine might go on improving the old sentence.
-        if let analyzer { Task { try? await analyzer.finalize(through: nil) } }
+        // Otherwise the engine might go on improving the old sentence. Not in
+        // the middle of the owner's first word.
+        if let analyzer, since == nil { Task { try? await analyzer.finalize(through: nil) } }
     }
 
     func start() async throws -> Bool {

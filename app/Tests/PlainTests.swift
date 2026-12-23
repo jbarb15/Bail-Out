@@ -291,6 +291,10 @@ func testFloor() {
     same(f.tick(at: 20, line: line, words: "", burst: 19.8, quiet: 0), .hold(from: 19.8 - 0.35))
     same(f.tick(at: 20.4, line: line, words: "the blue one", burst: nil, quiet: 0), .none)
     same(f.tick(at: 21, line: line, words: "the blue one", burst: nil, quiet: 0), .yield(skip: 0))
+    // A door over its own words is still a door.
+    same(f.tick(at: 25, line: line, words: "", burst: 24.8, quiet: 0), .hold(from: 24.8 - 0.35))
+    same(f.tick(at: 26, line: line, words: "the blue one", burst: nil, quiet: 0.9), .none)
+    same(f.tick(at: 26.6, line: line, words: "the blue one", burst: nil, quiet: 1.5), .resume)
     // A door: it goes on where it was.
     same(f.tick(at: 30, line: line, words: "", burst: 29.8, quiet: 0), .hold(from: 29.8 - 0.35))
     same(f.tick(at: 31, line: line, words: "", burst: nil, quiet: 0.8), .none)
@@ -384,5 +388,11 @@ func testNewTools() {
     same(read("plan", ["goal": "A page", "steps": "1, 2"]), .plan("Goal: A page\nSteps: 1, 2"))
     same(read("remember", ["fact": "They like blue."]), .remember("They like blue."))
     same(Rules.judge(.remember("They like blue.")), .go)
-    expect(Rules.judge(.remember("Their password is hunter2")) != .go && Rules.judge(.remember("Card 4111 1111 1111 1111")) != .go || Rules.judge(.remember("4111 1111 1111 1111")) != .go)
+    for bad in ["Their password is hunter2", "Their Visa is 4111 1111 1111 1111.", "4111111111111111", "The door code is 4821"] { expect(Rules.judge(.remember(bad)) != .go, bad) }
+    same(Rules.judge(.remember("Their class is in room 12, at 9:30 on 2027-01-11")), .go)
+    // The question itself, heard by the microphone, is never a yes.
+    for what in ["Send", "Submit", "Yes", "OK", "Confirm"] {
+        let q = Rules.question(.tap(x: 0, y: 0, times: 1, what: what, commits: true), what)
+        expect(!Words.isYes(q) && !Words.isYes("now") && !Words.isYes("\(what) now"), q)
+    }
 }

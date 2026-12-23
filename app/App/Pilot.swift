@@ -57,7 +57,7 @@ import UIKit
         session.pose(paired: look != "setup")
         switch look {
         case "live": stage = .on; heard = "Make a page called Biology notes"; state = .working("Typing"); goal = "A clear page of biology notes for Friday’s quiz"; hasKey = true
-        case "asking": stage = .on; heard = "Send it to my teacher"; state = .asking("I’m about to tap “Send”. Is that okay?")
+        case "asking": stage = .on; heard = "Send it to my teacher"; state = .asking("Should I tap “Send” now?")
         case "trouble": problem = FlightFault.noLanding.message
         case "settings": facts = ["Their biology teacher is Ms. Lee.", "They like short bullet points in their notes."]; hasKey = true
         case "voice": Task { await sayAloud() }
@@ -199,8 +199,8 @@ import UIKit
 
         let voice = Voice(ears: ears, tongue: await mouth)
         voice.onNote = { [weak self] in self?.note($0) }
-        self.voice = voice
         guard round == mine else { return }
+        self.voice = voice
         var practiced = false
         let runner = Runner(model: model, brain: {
             if key { return Claude(model: model, post: post) }
@@ -252,6 +252,7 @@ import UIKit
         runner = nil
         landed(nil)
         measuring = false
+        voice?.held = false
         if let line { await voice?.say(line) }
         guard round == mine else { return }
         problem = why
@@ -270,7 +271,7 @@ import UIKit
     // MARK: Listening
 
     private func listen(_ mine: Int, _ ears: Ears, _ voice: Voice, _ runner: Runner) async {
-        var cutter = Cutter(), last = "", deaf = 0, floor = Floor(), spoke = false, skip = 0
+        var cutter = Cutter(), last = "", deaf = 0, floor = Floor(), spoke = false, holding = false, skip = 0
         while round == mine, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(40))
             var now = ears.now; let clock = ProcessInfo.processInfo.systemUptime
@@ -284,27 +285,43 @@ import UIKit
                 }
             } else { deaf = 0 }
 
+            // They were quicker than the voice, which begins only now.
+            if voice.line != nil, !spoke, cutter.open {
+                note("the owner was first")
+                voice.hush()
+            }
             switch floor.tick(at: clock, line: voice.line, words: now.words, burst: now.burst, quiet: now.quiet) {
             case .hold(let from):
                 ears.forget(since: from)
                 voice.pause(true)
                 last = ""
+                skip = 0
                 spoke = true
+                holding = true
                 continue
             case .resume:
                 ears.falseAlarm()
                 voice.pause(false)
+                holding = false
                 continue
             case .yield(let count):
                 note("the owner cut in")
                 voice.hush()
                 spoke = false
+                holding = false
                 skip = count
                 cutter.clear()
             case .none:
                 if voice.line != nil { spoke = true; cutter.clear(); last = ""; continue }
                 // It has just finished. What was heard until now was its own voice.
-                if spoke { spoke = false; ears.forget(since: clock - 0.25); last = ""; continue }
+                // Unless the owner had begun already.
+                if spoke {
+                    spoke = false
+                    if !holding { ears.forget(since: clock - 0.25); skip = 0 }
+                    holding = false
+                    last = ""
+                    continue
+                }
             }
             if skip > 0 { now.words = Echo.skip(skip, now.words) }
             if now.words != last {

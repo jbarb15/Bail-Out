@@ -7,8 +7,9 @@ enum Rules {
 
     /// The question before a step that can't be taken back.
     static func question(_ move: Move, _ what: String) -> String {
-        if case .tap = move { return "I'm about to tap “\(what)”. Is that okay?" }
-        return "I'm about to \(what). Is that okay?"
+        // Without a word that means yes, in case the microphone hears it.
+        if case .tap = move { return "Should I tap “\(what)” now?" }
+        return "Should I \(what) now?"
     }
 
     private static let risky: Set<String> = ["send", "submit", "delete", "erase", "trash", "buy", "purchase", "pay", "checkout", "subscribe", "unsubscribe",
@@ -43,7 +44,8 @@ enum Rules {
         case .drag(_, _, _, _, let what), .hold(_, _, let what):
             return risky(what) ? .confirm(what) : .go
         case .remember(let fact):
-            return looksLikeCard(fact) || !Set(Words.pieces(fact)).isDisjoint(with: ["password", "passwords", "passcode", "pin", "cvv"]) ? .refuse("password") : .go
+            let long = fact.range(of: #"(\d[ -]?){13,}"#, options: .regularExpression) != nil
+            return long || !Set(Words.pieces(fact)).isDisjoint(with: ["password", "passwords", "passcode", "pin", "cvv", "cvc", "code", "ssn", "login", "iban"]) ? .refuse("password") : .go
         default: return .go
         }
     }
