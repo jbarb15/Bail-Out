@@ -111,6 +111,18 @@ final class Hands: @unchecked Sendable {
     func tap(_ p: CGPoint) async -> Answer {
         await run { [self] in device.map { Self.answer(rr_device_tap($0, p.x, p.y)) } ?? Answer(why: "not connected") }
     }
+    /// A finger from one panel point to another, held still before it lifts.
+    func swipe(_ a: CGPoint, _ b: CGPoint, ms: UInt32) async -> Answer {
+        await run { [self] in device.map { Self.answer(rr_device_swipe($0, a.x, a.y, b.x, b.y, ms)) } ?? Answer(why: "not connected") }
+    }
+    /// Keys of a US keyboard only.
+    func type(_ text: String) async -> Answer {
+        await run { [self] in device.map { Self.answer(rr_device_type($0, text)) } ?? Answer(why: "not connected") }
+    }
+    /// Any text, through the clipboard.
+    func paste(_ text: String) async -> Answer {
+        await run { [self] in device.map { Self.answer(rr_device_paste($0, text)) } ?? Answer(why: "not connected") }
+    }
     func launch(_ bundle: String) async -> Answer {
         await run { [self] in device.map { Self.answer(rr_device_activate($0, bundle)) } ?? Answer(why: "not connected") }
     }

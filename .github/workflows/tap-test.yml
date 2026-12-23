@@ -27,7 +27,7 @@ jobs:
           key: engine-${{ hashFiles('spike/tap-test/Engine/**') }}
           restore-keys: engine-
       - name: Check the coordinate math
-        run: swiftc App/Mapping.swift Tests/main.swift -o "$RUNNER_TEMP/mapping" && "$RUNNER_TEMP/mapping"
+        run: swiftc App/Mapping.swift App/Words.swift Tests/main.swift -o "$RUNNER_TEMP/mapping" && "$RUNNER_TEMP/mapping"
       - name: Build the engine
         working-directory: spike/tap-test/Engine/device
         env:

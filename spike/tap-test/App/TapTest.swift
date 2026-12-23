@@ -1,11 +1,14 @@
 import SwiftUI
 import UIKit
+import Vision
 
-/// THROWAWAY. Answers one question: can an app on this iPad open another app
-/// and tap in it? No AI, no recording, nothing sent anywhere except Apple's
-/// developer image being fetched, once, if the iPad lacks it.
+/// THROWAWAY. Can an app on this iPad type, scroll, listen and speak while
+/// another app is in front? No AI and nothing recorded. Speech is turned into
+/// words on the iPad. Only Apple's developer image and speech model are fetched.
 @MainActor final class TapTest: ObservableObject {
     enum Outcome { case none, running, passed, failed }
+    enum Page { case none, pad, typing, scrolling }
+    enum Part: String, CaseIterable { case typing, scrolling, hearing, stopping }
 
     @Published private(set) var loopback: Bool?
     @Published private(set) var paired = PairStore.present
@@ -13,15 +16,16 @@ import UIKit
     @Published private(set) var outcome = Outcome.none
     @Published private(set) var status = ""
     @Published private(set) var needsImage = false
-    /// The touch part of the test covers the whole screen with a pad.
-    @Published private(set) var padShown = false
-    @Published private(set) var target: CGPoint?
-    @Published private(set) var before: UIImage?
+    /// What covers the screen while Bail-Out tests itself.
+    @Published private(set) var page = Page.none
+    @Published private(set) var results = [Part: Bool]()
+    weak var box: UITextView?
+    weak var list: UIScrollView?
     @Published private(set) var after: UIImage?
     @Published private(set) var log = [String]()
 
     var busy: Bool { pairing || outcome == .running }
-    var report: String { (["Bail-Out tap test"] + facts + log).joined(separator: "\n") }
+    var report: String { (["Bail-Out type and talk test"] + facts + log).joined(separator: "\n") }
 
     private var pending: SelfPair?
     private var landing: CheckedContinuation<CGPoint?, Never>?
@@ -115,11 +119,12 @@ import UIKit
         guard !busy else { return }
         outcome = .running
         needsImage = false
-        before = nil
+        results = [:]
         after = nil
         began = Date()
         log = []
-        Awake.start()
+        // Not checked here: the report says if the microphone or the speaker fails.
+        Awake.start(microphone: true)
         background = UIApplication.shared.beginBackgroundTask(withName: "Tap test") { [weak self] in
             MainActor.assumeIsolated { self?.note("out of background time"); self?.release() }
         }
@@ -130,7 +135,7 @@ import UIKit
                 if try await ready(&hands, install: installingImage) {
                     try await test(hands)
                     outcome = .passed
-                    status = "It works. Bail-Out opened Calculator and tapped in it."
+                    status = "It works. Bail-Out typed, scrolled, heard you and stopped when you said so."
                     note("PASSED")
                 } else {
                     needsImage = true
@@ -138,8 +143,7 @@ import UIKit
                     status = "Connected. One thing is missing: Apple’s developer tools for this iPad (about 20 MB)."
                 }
             } catch { fail(error) }
-            padShown = false
-            target = nil
+            page = .none
             await hands.close()
             release()
         }
@@ -250,59 +254,133 @@ import UIKit
 
     private func test(_ hands: Hands) async throws {
         note("screen: \(await hands.screenFacts())")
+        // The microphone has to come on while Bail-Out is still in front.
+        status = "Getting ready to listen. Allow the microphone and speech if iPadOS asks."
+        let ears = Ears()
+        var listening = false
+        do { try await ears.start(); listening = true } catch { note("microphone: \(error)") }
+        ears.takeNotes().forEach(note)
+        defer { ears.stop() }
 
-        // 1. Touch a known point of the panel and see where it lands.
-        status = "Testing taps. Hands off for a few seconds."
-        padShown = true
+        // Which way the touch panel faces.
+        status = "Testing. Hands off for a few seconds."
+        page = .pad
         try await Task.sleep(for: .seconds(1))
         guard Self.fillsScreen else { throw FlightFault.notFullScreen }
         let sent = Turn.feeler
         guard let landed = try await tapAndWait(hands, panel: sent) else { throw FlightFault.noLanding }
-        note(String(format: "first tap: sent %.3f %.3f, landed %.3f %.3f", sent.x, sent.y, landed.x, landed.y))
         guard let turn = Turn.measured(sent: sent, landed: landed) else { throw FlightFault.missed }
         note("panel turn: \(turn)")
 
-        // 2. Aim at a target with what was learned.
-        let goal = CGPoint(x: 0.72, y: 0.62)
-        target = goal
-        try await Task.sleep(for: .seconds(0.8))
-        guard let hit = try await tapAndWait(hands, panel: turn.panel(goal)) else { throw FlightFault.noLanding }
-        note(String(format: "aimed tap: wanted %.3f %.3f, landed %.3f %.3f", goal.x, goal.y, hit.x, hit.y))
-        guard abs(hit.x - goal.x) < 0.03, abs(hit.y - goal.y) < 0.03 else { throw FlightFault.missed }
+        await checkTyping(hands, turn)
+        await checkScrolling(hands, turn)
+        page = .none
 
-        // 3. The real question: another app. A Calculator key can do no harm.
+        guard listening else { throw FlightFault.microphone }
         status = "Opening Calculator…"
         let opened = await hands.launch(Self.calculator)
         note("open Calculator: \(opened.why)")
         guard opened.ok else { throw FlightFault.launch(opened.why) }
         try await Task.sleep(for: .seconds(1.5))
-        do {
-            try await tapCalculator(hands, pid: opened.pid, turn: turn)
-        } catch {
-            await comeBack(hands)
-            throw error
-        }
-        await comeBack(hands)
-    }
-    private func tapCalculator(_ hands: Hands, pid: Int32?, turn: Turn) async throws {
         let front = await hands.front()
         let hidden = UIApplication.shared.applicationState == .background
-        note("in front: \(front.pid.map { $0 == pid ? "Calculator" : "another app" } ?? front.why); Bail-Out \(hidden ? "hidden" : "still visible")")
-        // Tap only what is certainly Calculator. If iPadOS won't name the app
-        // in front, Bail-Out being covered is enough.
-        guard front.pid.map({ $0 == pid }) ?? hidden else { throw FlightFault.wrongApp }
-        // The third column of keys, whichever way the iPad is held.
-        let key = CGPoint(x: 0.62, y: 0.66)
-        let first = await hands.screenshot()
-        note("picture before: \(first.why)")
-        let tapped = await hands.tap(turn.panel(key))
-        note("tap in Calculator: \(tapped.why)")
-        try await Task.sleep(for: .seconds(0.7))
-        let second = await hands.screenshot()
-        note("picture after: \(second.why)")
-        before = first.png.flatMap { Self.marked($0, at: key) }
-        after = second.png.flatMap { Self.marked($0, at: key) }
-        guard tapped.ok else { throw FlightFault.touch(tapped.why) }
+        note("in front: \(front.pid.map { $0 == opened.pid ? "Calculator" : "another app" } ?? front.why); Bail-Out \(hidden ? "hidden" : "still visible")")
+        // Type only into what is certainly Calculator.
+        guard front.pid.map({ $0 == opened.pid }) ?? hidden else {
+            await comeBack(hands)
+            throw FlightFault.wrongApp
+        }
+        await checkTalking(hands, ears)
+        await comeBack(hands)
+        ears.takeNotes().forEach(note)
+        if let after, let words = await Self.read(after) {
+            note("Calculator shows 144: \(words.contains { $0.contains("144") } ? "yes" : "no")")
+        }
+        note(results.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key.rawValue) \($0.value ? "ok" : "FAILED")" }.joined(separator: ", "))
+        guard Part.allCases.allSatisfy({ results[$0] == true }) else { throw FlightFault.parts }
+    }
+
+    /// Into a text box of our own, where what arrives can be compared.
+    private func checkTyping(_ hands: Hands, _ turn: Turn) async {
+        results[.typing] = false
+        page = .typing
+        try? await Task.sleep(for: .seconds(1))
+        guard let box, let window = box.window, window.bounds.width > 0 else { return note("typing: no text box") }
+        let middle = box.convert(CGPoint(x: box.bounds.midX, y: box.bounds.midY), to: window)
+        let spot = CGPoint(x: middle.x / window.bounds.width, y: middle.y / window.bounds.height)
+        note("tap in the text box: \(await hands.tap(turn.panel(spot)).why)")
+        try? await Task.sleep(for: .seconds(0.8))
+        if !box.isFirstResponder { note("the tap didn't select the text box"); box.becomeFirstResponder() }
+        let line = "Hello from Bail-Out! It's typing 100% by itself, on this iPad: (1 + 2) = 3."
+        let began = Date()
+        let typed = await hands.type(line)
+        let took = Date().timeIntervalSince(began)
+        try? await Task.sleep(for: .seconds(0.6))
+        let got = box.text ?? ""
+        results[.typing] = typed.ok && Words.same(got, line)
+        note("typing: \(typed.why), \(line.count) characters in \(String(format: "%.1f", took)) s, \(got == line ? "exact" : Words.same(got, line) ? "right, curly marks" : "arrived as “\(got)”")")
+
+        box.text = ""
+        let odd = "Café, ½, naïve, 5 × 5 😀"
+        let pasted = await hands.paste(odd)
+        try? await Task.sleep(for: .seconds(0.8))
+        note("pasting: \(pasted.why), \((box.text ?? "") == odd ? "exact" : "arrived as “\(box.text ?? "")”")")
+        box.resignFirstResponder()
+    }
+
+    private func checkScrolling(_ hands: Hands, _ turn: Turn) async {
+        results[.scrolling] = false
+        page = .scrolling
+        try? await Task.sleep(for: .seconds(1))
+        guard let list, list.bounds.height > 0 else { return note("scrolling: no list") }
+        let before = list.contentOffset.y
+        let moved = await hands.swipe(turn.panel(CGPoint(x: 0.5, y: 0.75)), turn.panel(CGPoint(x: 0.5, y: 0.35)), ms: 400)
+        try? await Task.sleep(for: .seconds(1))
+        let share = (list.contentOffset.y - before) / list.bounds.height
+        results[.scrolling] = moved.ok && share > 0.2
+        note("scrolling: \(moved.why), moved \(String(format: "%.2f", share)) of the screen, wanted about 0.40")
+    }
+
+    /// The whole loop without an AI: hear, act in another app, be stopped.
+    private func checkTalking(_ hands: Hands, _ ears: Ears) async {
+        results[.hearing] = false
+        results[.stopping] = false
+        let mouth = Mouth()
+        note("speaking: \(await mouth.say("Say: what is twelve times twelve?") ? "ok" : "no sound")")
+        try? await Task.sleep(for: .seconds(0.3))
+        ears.open()
+        let sum = await ears.wait(12, for: Words.isTwelveTimesTwelve)
+        note("asked for twelve times twelve: \(sum.map { "heard by the \($0.by) engine\($0.delay.map { String(format: ", %.1f s after you began", $0) } ?? "")" } ?? "NOT heard")")
+        // The other engine may need a moment more.
+        try? await Task.sleep(for: .seconds(0.6))
+        note("words: \(ears.summary)")
+        ears.mute()
+        results[.hearing] = sum != nil
+        if sum != nil {
+            let typed = await hands.type("12*12=")
+            note("typed into Calculator: \(typed.why)")
+            try? await Task.sleep(for: .seconds(0.8))
+        }
+        let picture = await hands.screenshot()
+        note("picture: \(picture.why)")
+        after = picture.png.flatMap(Self.small)
+
+        _ = await mouth.say("Now I'll type ones. Say stop.")
+        try? await Task.sleep(for: .seconds(0.3))
+        ears.open()
+        var count = 0
+        var stopped: Ears.Heard?
+        while count < 60, stopped == nil {
+            let typed = await hands.type("1")
+            guard typed.ok else { note("typing ones: \(typed.why)"); break }
+            count += 1
+            stopped = await ears.wait(0.2, for: Words.isStop)
+        }
+        results[.stopping] = stopped != nil
+        note("stop: \(stopped.map { "heard by the \($0.by) engine\($0.delay.map { String(format: ", %.1f s after you began", $0) } ?? "")" } ?? "NOT heard"), \(count) ones typed")
+        note("words: \(ears.summary)")
+        ears.mute()
+        _ = await mouth.say(stopped != nil ? "Stopped." : "I didn't hear you.")
     }
     private func comeBack(_ hands: Hands) async {
         // The installer may have renamed the app, so ask rather than assume.
@@ -342,16 +420,16 @@ import UIKit
               let screen = window.windowScene?.screen.bounds.size else { return false }
         return abs(window.bounds.width - screen.width) < 2 && abs(window.bounds.height - screen.height) < 2
     }
-    /// A small copy of the picture with a ring where Bail-Out tapped.
-    private static func marked(_ png: Data, at p: CGPoint) -> UIImage? {
+    private nonisolated static func small(_ png: Data) -> UIImage? {
         guard let image = UIImage(data: png), image.size.width > 0 else { return nil }
-        let scale = 1000 / max(image.size.width, image.size.height)
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        return UIGraphicsImageRenderer(size: size).image { context in
-            image.draw(in: CGRect(origin: .zero, size: size))
-            UIColor.systemRed.setStroke()
-            context.cgContext.setLineWidth(6)
-            context.cgContext.strokeEllipse(in: CGRect(x: p.x * size.width - 26, y: p.y * size.height - 26, width: 52, height: 52))
-        }
+        let scale = 1400 / max(image.size.width, image.size.height)
+        return image.preparingThumbnail(of: CGSize(width: image.size.width * scale, height: image.size.height * scale))
+    }
+    private nonisolated static func read(_ image: UIImage) async -> [String]? {
+        guard let picture = image.cgImage else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        do { try VNImageRequestHandler(cgImage: picture).perform([request]) } catch { return nil }
+        return request.results?.compactMap { $0.topCandidates(1).first?.string }
     }
 }

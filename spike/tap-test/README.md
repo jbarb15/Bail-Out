@@ -1,5 +1,10 @@
 # Tap test (throwaway)
 
+**Passed on 2026-12-22** (iPad Air M5, iPadOS 27.2.1). The app now holds the
+second test: typing, scrolling, and listening and speaking while Calculator is
+in front. It hears "twelve times twelve", types it into Calculator, then types
+ones until it hears "stop". What follows describes the first test.
+
 Answers one question before anything else gets built: can an app on an iPad Air,
 installed for free and with no Mac, open another app and tap in it?
 

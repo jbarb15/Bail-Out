@@ -7,11 +7,15 @@ import AVFoundation
     private static var player: AVAudioPlayer?
     static var on: Bool { player?.isPlaying == true }
 
-    @discardableResult static func start() -> Bool {
+    @discardableResult static func start(microphone: Bool = false) -> Bool {
         if on { return true }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, options: .mixWithOthers)
+            if microphone {
+                try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP])
+            } else {
+                try session.setCategory(.playback, options: .mixWithOthers)
+            }
             try session.setActive(true)
             let next = try AVAudioPlayer(data: silence)
             next.numberOfLoops = -1

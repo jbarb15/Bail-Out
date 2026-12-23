@@ -6,7 +6,7 @@ enum FlightFault: Error, Equatable {
     case portTaken, vpnOff, developerMode, notFullScreen
     case connect(FlightAttempt)
     case support(String)
-    case touch(String), noLanding, missed, launch(String), wrongApp
+    case touch(String), noLanding, missed, launch(String), wrongApp, microphone, parts
 
     var message: String {
         switch self {
@@ -27,9 +27,11 @@ enum FlightFault: Error, Equatable {
         case .support: return "Apple’s developer tools couldn’t be set up on this iPad. Send Claude the report below."
         case .touch: return "iPadOS refused the tap. Send Claude the report below."
         case .noLanding: return "iPadOS accepted the tap, but it never reached the screen. Send Claude the report below."
-        case .missed: return "Taps work, but the second one missed its target. Send Claude the report below."
-        case .launch: return "Taps work, but Calculator didn’t open. Is it installed?"
-        case .wrongApp: return "Taps work, but something else was in front, so Bail-Out didn’t tap it."
+        case .missed: return "The test tap landed in the wrong place. Send Claude the report below."
+        case .microphone: return "Bail-Out can’t hear you. Turn on Microphone in Settings › Apps › Bail-Out, then try again."
+        case .parts: return "Some parts worked and some didn’t. Send Claude the report below."
+        case .launch: return "Calculator didn’t open. Is it installed?"
+        case .wrongApp: return "Something else was in front, so Bail-Out didn’t type into it."
         }
     }
 }
