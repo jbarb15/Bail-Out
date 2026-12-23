@@ -32,26 +32,42 @@ final class Transcript: @unchecked Sendable {
         if let analyzer { Task { try? await analyzer.finalize(through: nil) } }
     }
 
+    /// False when this device has no engine for the owner's language.
     func start() async throws -> Bool {
-        guard SpeechTranscriber.isAvailable else { note("speech engine: not on this iPad"); return false }
-        var language = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
-        if language == nil { language = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) }
+        let english = Locale(identifier: "en-US")
+        if SpeechTranscriber.isAvailable {
+            var language = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
+            if language == nil { language = await SpeechTranscriber.supportedLocale(equivalentTo: english) }
+            guard let language else { note("speech engine: no language"); return false }
+            let engine = SpeechTranscriber(locale: language, transcriptionOptions: [],
+                                           reportingOptions: [.volatileResults, .fastResults], attributeOptions: [.audioTimeRange])
+            return try await run(engine) { [weak self] in
+                for try await result in engine.results { self?.take(result.text, final: result.isFinal, until: result.range.end.seconds) }
+            }
+        }
+        // The one behind the keyboard's microphone key. Also on older chips.
+        note("speech engine: the older one")
+        var language = await DictationTranscriber.supportedLocale(equivalentTo: .current)
+        if language == nil { language = await DictationTranscriber.supportedLocale(equivalentTo: english) }
         guard let language else { note("speech engine: no language"); return false }
-        let transcriber = SpeechTranscriber(locale: language, transcriptionOptions: [],
-                                            reportingOptions: [.volatileResults, .fastResults], attributeOptions: [.audioTimeRange])
-        if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+        let engine = DictationTranscriber(locale: language, contentHints: [], transcriptionOptions: [.punctuation],
+                                          reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [.audioTimeRange])
+        return try await run(engine) { [weak self] in
+            for try await result in engine.results { self?.take(result.text, final: result.isFinal, until: result.range.end.seconds) }
+        }
+    }
+    private func run(_ engine: any SpeechModule, _ read: @escaping () async throws -> Void) async throws -> Bool {
+        if let install = try await AssetInventory.assetInstallationRequest(supporting: [engine]) {
             note("downloading Apple's speech model")
             try await install.downloadAndInstall()
         }
-        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else { note("speech engine: no audio format"); return false }
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [engine]) else { note("speech engine: no audio format"); return false }
+        let analyzer = SpeechAnalyzer(modules: [engine])
         let (input, feed) = AsyncStream<AnalyzerInput>.makeStream()
         try await analyzer.start(inputSequence: input)
         lock.withLock { self.format = format; self.analyzer = analyzer; self.feed = feed }
         Task.detached { [weak self] in
-            do {
-                for try await result in transcriber.results { self?.take(result.text, final: result.isFinal, until: result.range.end.seconds) }
-            } catch { self?.note("speech engine stopped: \(Transcript.short(error))") }
+            do { try await read() } catch { self?.note("speech engine stopped: \(Self.short(error))") }
         }
         return true
     }
