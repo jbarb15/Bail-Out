@@ -6,6 +6,8 @@ final class Hands: @unchecked Sendable {
     private let queue = DispatchQueue(label: "Bail-Out hands", qos: .userInitiated)
     /// Questions that may be asked while a finger is moving.
     private let lookups = DispatchQueue(label: "Bail-Out lookups", qos: .userInitiated)
+    /// A step holds this from its beginning. After a stop, no part of it is begun.
+    let leash = Leash()
     private let flag = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
     private var device: OpaquePointer?
     private var context: OpaquePointer?
@@ -26,9 +28,10 @@ final class Hands: @unchecked Sendable {
         await withCheckedContinuation { reply in lookups.async { reply.resume(returning: work()) } }
     }
     /// Ends whatever is under way. A finger that is down is lifted first.
-    func stop() { rr_flag_raise(flag) }
+    func stop() { leash.cut(); rr_flag_raise(flag) }
     /// The same, but the connection can be used again right after.
     func halt() {
+        leash.cut()
         rr_flag_raise(flag)
         queue.async { [self] in rr_flag_lower(flag) }
     }
@@ -127,27 +130,30 @@ final class Hands: @unchecked Sendable {
         return (try? JSONDecoder().decode(Answer.self, from: Data(text.utf8))) ?? Answer(why: "unreadable answer")
     }
 
-    private func act(_ work: @escaping (OpaquePointer) -> UnsafeMutablePointer<CChar>?) async -> Answer {
-        await run { [self] in device.map { Self.answer(work($0)) } ?? Answer(why: "not connected") }
-    }
-    /// Panel coordinates, 0…1.
-    func tap(_ p: CGPoint, times: Int = 1) async -> Answer {
+    private func act(_ hold: Int, _ work: @escaping (OpaquePointer) -> UnsafeMutablePointer<CChar>?) async -> Answer {
         await run { [self] in
-            guard let device else { return Answer(why: "not connected") }
-            var answer = Answer(why: "no tap")
-            for i in 0..<max(1, times) {
-                if i > 0 { usleep(70_000) }
-                answer = Self.answer(rr_device_tap(device, p.x, p.y))
-                guard answer.ok else { break }
-            }
-            return answer
+            // Looked at on the queue: a stop that comes later raises the flag.
+            guard leash.holds(hold) else { return Answer(why: "stopped before it began") }
+            return device.map { Self.answer(work($0)) } ?? Answer(why: "not connected")
         }
     }
+    /// Panel coordinates, 0…1.
+    func tap(_ p: CGPoint, times: Int = 1, hold: Int) async -> Answer {
+        var answer = Answer(why: "no tap")
+        for i in 0..<max(1, times) {
+            answer = await act(hold) {
+                if i > 0 { usleep(70_000) }
+                return rr_device_tap($0, p.x, p.y)
+            }
+            guard answer.ok else { break }
+        }
+        return answer
+    }
     /// Scrolls exactly as far as the finger goes, with no fling at the end.
-    func glide(_ a: CGPoint, _ b: CGPoint, ms: UInt32) async -> Answer { await act { bail_glide($0, a.x, a.y, b.x, b.y, ms) } }
+    func glide(_ a: CGPoint, _ b: CGPoint, ms: UInt32, hold: Int) async -> Answer { await act(hold) { bail_glide($0, a.x, a.y, b.x, b.y, ms) } }
     /// Keys held together, such as "cmd+shift+t".
-    func chord(_ name: String, times: Int) async -> Answer { await act { bail_chord($0, name, UInt32(times)) } }
-    func home() async -> Answer { await act { rr_device_button($0, "home") } }
+    func chord(_ name: String, times: Int, hold: Int) async -> Answer { await act(hold) { bail_chord($0, name, UInt32(times)) } }
+    func home(hold: Int) async -> Answer { await act(hold) { rr_device_button($0, "home") } }
     /// Opens the touch and key channels, so that the first step is quick too.
     func warm() async -> Bool { await run { [self] in device.map { flight_warm($0) } ?? false } }
     /// How iPadOS says its picture is turned. 0 when it doesn't say.
@@ -166,20 +172,12 @@ final class Hands: @unchecked Sendable {
         }
     }
     /// A finger from one panel point to another, or resting on one.
-    func swipe(_ a: CGPoint, _ b: CGPoint, ms: UInt32) async -> Answer {
-        await run { [self] in device.map { Self.answer(rr_device_swipe($0, a.x, a.y, b.x, b.y, ms)) } ?? Answer(why: "not connected") }
-    }
+    func swipe(_ a: CGPoint, _ b: CGPoint, ms: UInt32, hold: Int) async -> Answer { await act(hold) { rr_device_swipe($0, a.x, a.y, b.x, b.y, ms) } }
     /// Keys of a US keyboard only.
-    func type(_ text: String) async -> Answer {
-        await run { [self] in device.map { Self.answer(rr_device_type($0, text)) } ?? Answer(why: "not connected") }
-    }
+    func type(_ text: String, hold: Int) async -> Answer { await act(hold) { rr_device_type($0, text) } }
     /// Any text, through the clipboard.
-    func paste(_ text: String) async -> Answer {
-        await run { [self] in device.map { Self.answer(rr_device_paste($0, text)) } ?? Answer(why: "not connected") }
-    }
-    func launch(_ bundle: String) async -> Answer {
-        await run { [self] in device.map { Self.answer(rr_device_activate($0, bundle)) } ?? Answer(why: "not connected") }
-    }
+    func paste(_ text: String, hold: Int) async -> Answer { await act(hold) { rr_device_paste($0, text) } }
+    func launch(_ bundle: String, hold: Int) async -> Answer { await act(hold) { rr_device_activate($0, bundle) } }
     /// The process in front.
     func front() async -> Answer {
         await ask { [self] in

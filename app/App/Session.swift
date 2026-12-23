@@ -34,7 +34,8 @@ import UIKit
         if posing { return }
         #endif
         while !Task.isCancelled {
-            if !busy, !busyElsewhere() { await checkLoopback() }
+            // The installer needs the port while Bail-Out is hidden.
+            if !busy, !busyElsewhere(), UIApplication.shared.applicationState != .background { await checkLoopback() }
             try? await Task.sleep(for: .seconds(2))
         }
     }

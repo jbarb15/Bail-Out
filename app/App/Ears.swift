@@ -8,6 +8,8 @@ final class Ears: @unchecked Sendable {
 
     private let lock = NSLock()
     private let engine = AVAudioEngine()
+    /// Everything done to the microphone, one after another.
+    private let work = DispatchQueue(label: "Bail-Out microphone", qos: .userInitiated)
     private var running = false
     private var notices = [NSObjectProtocol]()
     private let transcript = Transcript()
@@ -36,19 +38,17 @@ final class Ears: @unchecked Sendable {
         transcript.onNote = { [weak self] in self?.onNote?($0) }
         guard try await transcript.start() else { throw Problem.noEngine }
         lock.withLock { running = true; heardAt = Self.clock }
-        try listen()
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+            work.async { [self] in reply.resume(with: Result { try listen() }) }
+        }
         let center = NotificationCenter.default
         let changed = center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            // Not on the engine's own thread, which mustn't wait for itself.
-            DispatchQueue.global().async { self?.revive() }
+            self?.revive()
         }
         let interrupted = center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: nil) { [weak self] _ in
             guard let self, self.lock.withLock({ self.running }) else { return }
             self.note("something else took the sound")
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
-                try? AVAudioSession.sharedInstance().setActive(true)
-                self.revive()
-            }
+            self.work.asyncAfter(deadline: .now() + 0.5) { self.revive() }
         }
         lock.withLock { notices = [changed, interrupted] }
     }
@@ -67,8 +67,14 @@ final class Ears: @unchecked Sendable {
     }
     /// Another app or a headset can end the microphone. Call again until it works.
     func revive() {
-        guard lock.withLock({ running }), !engine.isRunning else { return }
-        do { try listen(); note("microphone restarted") } catch { note("microphone lost: \(Transcript.short(error))") }
+        work.async { [self] in
+            guard lock.withLock({ running }), !engine.isRunning else { return }
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+                try listen()
+                note("microphone restarted")
+            } catch { note("microphone lost: \(Transcript.short(error))") }
+        }
     }
 
     private func take(_ buffer: AVAudioPCMBuffer) {
@@ -87,15 +93,20 @@ final class Ears: @unchecked Sendable {
         }
         transcript.take(buffer)
     }
-    func stop() {
+    func stop() async {
         let notices = lock.withLock {
             running = false
             defer { self.notices = [] }
             return self.notices
         }
         notices.forEach(NotificationCenter.default.removeObserver)
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
+        await withCheckedContinuation { reply in
+            work.async { [self] in
+                if engine.isRunning { engine.stop() }
+                engine.inputNode.removeTap(onBus: 0)
+                reply.resume()
+            }
+        }
         transcript.stop()
     }
 }

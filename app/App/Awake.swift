@@ -24,6 +24,8 @@ import AVFoundation
             return true
         } catch { return false }
     }
+    /// After something else took the sound away.
+    static func revive() { if let player, !player.isPlaying { player.play() } }
     static func stop() {
         player?.stop()
         player = nil

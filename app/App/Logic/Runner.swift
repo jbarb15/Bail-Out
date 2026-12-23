@@ -63,6 +63,8 @@ protocol Speaker: AnyObject {
     private var started: (words: String, gate: Gate)?
     private var ahead: String?
     private var prepared: Task<Picture?, Never>?
+    private var preparedAt = Date()
+    private var farewell: Task<Void, Never>?
 
     private var question: CheckedContinuation<String?, Never>?
     private var limit: Task<Void, Never>?
@@ -87,6 +89,8 @@ protocol Speaker: AnyObject {
 
     /// The words so far. Saves time by getting ready.
     func speaking(_ words: String) {
+        // "Stop" was only the first word, as in "stop listening".
+        farewell?.cancel()
         guard state == .idle || started != nil else { return }
         if let begun = started {
             if Words.plain(begun.words) == Words.plain(words) { return }
@@ -98,6 +102,7 @@ protocol Speaker: AnyObject {
             ahead = app
             prepared?.cancel()
             let mine = turn
+            preparedAt = Date()
             prepared = Task { [body] in
                 guard self.turn == mine else { return nil }
                 do { try await body.act(.open(app: app)) } catch { return nil }
@@ -105,6 +110,7 @@ protocol Speaker: AnyObject {
                 return try? await body.picture()
             }
         } else if prepared == nil, Instant.move(words) == nil {
+            preparedAt = Date()
             prepared = Task { [body] in try? await body.picture() }
         }
     }
@@ -140,7 +146,10 @@ protocol Speaker: AnyObject {
         diary.append("The owner said stop.")
         onNote?("stopped by the owner")
         let mine = turn
-        Task { if self.turn == mine { await speaker.say("Stopped.") } }
+        farewell = Task {
+            await body.rest(0.7)
+            if self.turn == mine, state == .idle, !Task.isCancelled { await speaker.say("Stopped.") }
+        }
     }
     private func drop() {
         turn += 1
@@ -193,7 +202,7 @@ protocol Speaker: AnyObject {
     private func begin(_ words: String, gate: Gate?, noted: Bool = false) {
         turn += 1
         let mine = turn
-        let ready = prepared
+        let ready = Date().timeIntervalSince(preparedAt) < fresh ? prepared : nil
         prepared = nil
         extra = []
         state = .working("Thinking")
@@ -222,8 +231,16 @@ protocol Speaker: AnyObject {
             let (stream, feed) = AsyncStream<Event>.makeStream()
             events = feed
             let asked = Date(), told = news, mind = claude
+            // Counted here, because it costs the same when nobody waits for it any more.
             let think = Task {
-                do { feed.yield(.end(try await mind.next(told) { feed.yield(.call($0)) })) } catch { feed.yield(.fail(error)) }
+                do {
+                    let reply = try await mind.next(told) { feed.yield(.call($0)) }
+                    charge(reply.usage, reply.model)
+                    feed.yield(.end(reply))
+                } catch {
+                    charge(Usage(cacheWrite: size), model)
+                    feed.yield(.fail(error))
+                }
             }
             thinking = think
             let peek = Task { [body, glance] in
@@ -256,7 +273,6 @@ protocol Speaker: AnyObject {
                     }
 
                 case .fail(let error):
-                    charge(Usage(cacheWrite: size), alive())
                     if error is CancellationError { return }
                     let fault = error as? BrainFault ?? .muddled("\(type(of: error))")
                     onNote?("Claude: \(fault)")
@@ -270,7 +286,6 @@ protocol Speaker: AnyObject {
                     break events
 
                 case .end(let reply):
-                    charge(reply.usage, true, reply.model)
                     onNote?(String(format: "Claude answered in %.1f s with %d step%@, %d tokens in, %d from its memory, %d out", Date().timeIntervalSince(asked), given, given == 1 ? "" : "s", reply.usage.prompt, reply.usage.cacheRead, reply.usage.output))
                     over = reply
                     break events
@@ -376,7 +391,6 @@ protocol Speaker: AnyObject {
 
             if again, over == nil {
                 // Asked too early. The same conversation goes on, with better news.
-                charge(Usage(cacheWrite: size), true)
                 if news.opening != nil {
                     if !extra.isEmpty { words += ". " + extra.joined(separator: ". "); extra = [] }
                     news.opening = opening()
@@ -434,14 +448,13 @@ protocol Speaker: AnyObject {
         await finish(mine, "I can't see the screen. Open Bail-Out and press Start again.")
         return nil
     }
-    private func charge(_ usage: Usage, _ counts: Bool, _ served: String? = nil) {
-        if counts || usage.prompt > 0 { purse.charge(usage, model: served ?? model, day: today()) }
+    private func charge(_ usage: Usage, _ served: String) {
+        if usage.prompt > 0 { purse.charge(usage, model: served, day: today()) }
     }
     private func finish(_ mine: Int, _ line: String, silent: Bool = false) async {
         guard turn == mine else { return }
         extra = []
         events = nil
-        thinking?.cancel()
         started = nil
         ahead = nil
         if !line.isEmpty, !silent {

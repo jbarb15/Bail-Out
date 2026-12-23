@@ -93,6 +93,7 @@ struct Home: View {
                     if told { pilot.start() } else { asking = true }
                 }
             }
+            if session.busy, !session.pairing { Text("Finishing up…").foregroundStyle(.secondary) }
             if !pilot.hasKey {
                 Text("No Claude key yet. The practice run shows that Bail-Out can work other apps and hear you. It’s free, and nothing leaves this iPad.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)

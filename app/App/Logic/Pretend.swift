@@ -7,7 +7,7 @@ final class PretendBrain: Brain {
     private var count = 0
     init(_ turns: [[Move]]) { self.turns = turns }
 
-    static let line = "Hello from Bail-Out! It opened this note and typed this line by itself."
+    static let line = "Hello from Bail-Out! It typed this line all by itself."
     static var practice: PretendBrain {
         PretendBrain([
             [.open(app: "Notes")],

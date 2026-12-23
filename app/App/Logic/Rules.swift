@@ -9,6 +9,8 @@ enum Rules {
                                              "post", "publish", "discard", "uninstall", "donate", "transfer", "resubmit", "unsubmit", "remove"]
     private static let phrases = ["turn in", "hand in", "place order", "order now", "check out", "sign up", "empty bin", "clear all", "clear history", "reset all", "log out", "sign out", "leave class", "finish attempt", "finish quiz"]
     private static let harmless: Set<String> = ["cancel", "don't", "undo", "keep", "close", "back", "not"]
+    /// What backspace deletes for good when it is chosen in a list.
+    private static let things: Set<String> = ["email", "emails", "mail", "message", "messages", "conversation", "file", "files", "folder", "document", "photo", "photos", "event", "notebook", "section", "item", "items"]
     private static let letters = ["message", "chat", "reply", "comment", "imessage", "dm", "post", "tweet"]
 
     static func judge(_ move: Move) -> Verdict {
@@ -18,7 +20,10 @@ enum Rules {
                 if chord.key == "enter", !chord.mods.isDisjoint(with: ["cmd", "ctrl"]) { return .confirm(what.isEmpty ? "send this" : what) }
                 if chord.key == "backspace", chord.mods.contains("cmd") { return .confirm(what.isEmpty ? "delete this" : what) }
                 // Text that is taken back by backspace can be typed again.
-                if chord.key == "backspace", chord.mods.isEmpty { return commits ? .confirm(what) : .go }
+                if chord.key == "backspace", chord.mods.isEmpty {
+                    let thing = !things.isDisjoint(with: Words.pieces(what)) && risky(what)
+                    return commits || thing ? .confirm(what) : .go
+                }
             }
             return commits || risky(what) ? .confirm(what) : .go
         case .type(let text, let into, let enter, let commits):

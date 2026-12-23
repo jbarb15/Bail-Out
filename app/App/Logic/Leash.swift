@@ -6,6 +6,6 @@ final class Leash: @unchecked Sendable {
     private let lock = NSLock()
     private var round = 0
     func hold() -> Int { lock.withLock { round } }
-    func holds(_ mine: Int) -> Bool { true }
+    func holds(_ mine: Int) -> Bool { lock.withLock { round == mine } }
     func cut() { lock.withLock { round += 1 } }
 }

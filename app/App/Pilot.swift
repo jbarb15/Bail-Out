@@ -80,7 +80,8 @@ import UIKit
     // MARK: The report
 
     private func note(_ line: String) {
-        guard log.count < 600 else { return }
+        // Keeps how it began and what came last.
+        if log.count >= 600 { log.remove(at: 60) }
         log.append(String(format: "%6.1f  ", Date().timeIntervalSince(began)) + line)
     }
     var report: String {
@@ -125,7 +126,10 @@ import UIKit
         let ears = Ears()
         ears.onNote = { [weak self] in self?.note($0) }
         self.ears = ears
-        try await ears.start()
+        do { try await ears.start() } catch let problem as Ears.Problem { throw problem } catch {
+            note("speech engine: \(Transcript.short(error))")
+            throw FlightFault.noSpeech
+        }
         guard round == mine else { return }
 
         stage = .starting("Connecting to the iPad…")
@@ -163,7 +167,7 @@ import UIKit
         note("ready")
         listening = Task { await listen(mine, ears, voice, runner) }
         if key { await voice.say("I'm listening.") } else {
-            await voice.say("Practice run. I'll open Notes, write a line, and ask you something. Say stop at any time.")
+            await voice.say("Practice run. I'll open Notes, write a line, and ask you something.")
             if round == mine { runner.heard("practice run") }
         }
     }
@@ -182,7 +186,7 @@ import UIKit
         if let line { await voice?.say(line) }
         guard round == mine else { return }
         problem = why
-        ears?.stop()
+        await ears?.stop()
         ears = nil
         voice = nil
         if let body { note(body.speed); await body.close() }
@@ -203,7 +207,7 @@ import UIKit
             if !now.alive {
                 // About every two seconds.
                 deaf += 1
-                if deaf % 50 == 1 { ears.revive() }
+                if deaf % 50 == 1 { ears.revive(); Awake.revive() }
                 if deaf > 750 {
                     note("no sound from the microphone")
                     return await end("The microphone stopped. Press Start again.", saying: "I can't hear anymore.")
@@ -222,6 +226,13 @@ import UIKit
                 if let cut = cutter.update(now.words, at: clock), cut == .stop {
                     note("heard stop")
                     runner.stop()
+                } else if runner.state != .idle, !runner.early, Words.endsInStop(now.words) {
+                    note("heard stop after other words")
+                    runner.stop()
+                    ears.forget()
+                    cutter.clear()
+                    last = ""
+                    continue
                 } else if cutter.open, !Words.isStop(now.words) {
                     heard = now.words
                     runner.speaking(Self.request(now.words))
@@ -261,19 +272,24 @@ import UIKit
     private func measure(_ hands: Hands, _ body: IPadBody) async throws {
         let way = await hands.way()
         note("screen: \(await hands.screenFacts())")
-        guard Self.fillsScreen, let expected = PanelTurn(way: way) else { return note("tap not measured") }
+        guard Self.inFront, let expected = PanelTurn(way: way) else { return note("tap not measured") }
         stage = .starting("Hands off for a second…")
         measuring = true
         defer { measuring = false }
         try? await Task.sleep(for: .seconds(0.6))
+        // A tap mustn't land in another app.
+        guard Self.inFront else { return note("tap not measured") }
         let answer = Task { await self.nextLanding(within: 6) }
         await Task.yield()
-        let sent = await hands.tap(PanelTurn.feeler)
+        let sent = await hands.tap(PanelTurn.feeler, hold: hands.leash.hold())
         guard sent.ok else {
             landed(nil)
             throw FlightFault.touch(sent.why)
         }
-        guard let place = await answer.value else { throw FlightFault.noLanding }
+        guard let place = await answer.value else {
+            if !Self.inFront { return note("tap not measured") }
+            throw FlightFault.noLanding
+        }
         guard let turn = PanelTurn.measured(sent: PanelTurn.feeler, landed: place) else { throw FlightFault.missed }
         body.offset = turn.rawValue - expected.rawValue
         note("panel turn \(turn), way \(way)\(body.offset == 0 ? "" : ", differs by \(body.offset)")")
@@ -291,8 +307,9 @@ import UIKit
         landing?.resume(returning: point)
         landing = nil
     }
-    private static var fillsScreen: Bool {
-        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+    /// In front, and alone on the screen.
+    private static var inFront: Bool {
+        guard UIApplication.shared.applicationState == .active, let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
               let screen = window.windowScene?.screen.bounds.size else { return false }
         return abs(window.bounds.width - screen.width) < 2 && abs(window.bounds.height - screen.height) < 2
     }
